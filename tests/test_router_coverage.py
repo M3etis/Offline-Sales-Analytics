@@ -115,6 +115,13 @@ class SlotAcceptedTest(unittest.TestCase):
             with self.subTest(q=q):
                 self.assertIsNone(plan(q))
 
+    def test_dropped_value_filter_goes_to_sql(self):
+        # 46: «категории» делало колонку разрезом, и значение «Часы» выбрасывалось — число товаров без фильтра
+        p = plan("Сколько товаров в категории Часы?")
+        self.assertTrue(p is None or p.kwargs.get("filters") == {"category": ["Часы"]}, p)
+        # «по типу оплаты»: «оплат» есть и в имени колонки, и в значении — это разрез, а не фильтр
+        self.assertEqual(plan_1c("Продажи по типу оплаты").kind, "breakdown")
+
 
 class StillRoutedTest(unittest.TestCase):
     """Типовые вопросы, которые готовый расчёт понимает целиком, страж не трогает."""
@@ -194,6 +201,8 @@ class StillRoutedTest(unittest.TestCase):
         p = plan_1c("Продажи по типу оплаты")                                               # 57
         self.assertEqual((p.kind, p.kwargs["dims"]), ("breakdown", ["тип_оплаты"]))
         self.assertEqual(plan_1c("Выручка по городам за июль").kind, "breakdown")
+        p = plan_1c("ABC по контрагентам")                                                  # 59: в 1С клиент — контрагент
+        self.assertEqual((p.kind, p.kwargs["dim"]), ("abc", "customer"))
 
     def test_order_number_column_is_not_a_dimension(self):
         # «номер_заказа» назван словом «заказов», но это показатель «число заказов», а не разрез по номерам

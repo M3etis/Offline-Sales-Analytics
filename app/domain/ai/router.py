@@ -217,6 +217,7 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     dim_cols = {roles.get(d, d) for d in dims} | set(extra_cols)
     # «Продажи по типам оплаты»: «оплат» есть и в имени колонки, и в значении «Онлайн-оплата» —
     # колонка-разрез не может быть ещё и фильтром, если значения не перечислены явно
+    dropped_filters = [c for c in filters if c in dim_cols and c not in multi]
     filters = {c: v for c, v in filters.items() if c not in dim_cols or c in multi}
     # Перечисление, узнанное по части значения («Алматы» в «Флагман Алматы, ТРЦ …»), группируем по словам
     groups = {}
@@ -231,7 +232,7 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     fl = filters or None
     parsed.update(q=q, periods=periods, dims=dims, group_dims=group_dims, groups=groups, filters=filters,
                   metric=metric, metrics_all=metrics_all, limit=limit, ascending=asc, extra_cols=extra_cols,
-                  extra_filters=extra_filters or {})
+                  extra_filters=extra_filters or {}, dropped_filters=dropped_filters)
 
     def bd(intent: str = "top", chart: Optional[str] = None) -> Plan:
         m = metric or "revenue"
@@ -516,6 +517,8 @@ def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], val
             gaps.append("два периода")
     if parsed["filters"] and "filters" not in accepts:
         gaps.append("фильтр")
+    if parsed["dropped_filters"] and kind != "breakdown":
+        gaps.append("значение как фильтр")  # «Сколько товаров в категории Часы» — без фильтра считался весь ассортимент
     metric = parsed["metric"]
     if metric and metric != "revenue" and ("metric" not in accepts or kind in _REVENUE_ONLY):
         gaps.append(f"показатель {metric}")

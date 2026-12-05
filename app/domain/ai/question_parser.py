@@ -28,7 +28,7 @@ DIMENSION_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("brand", re.compile(r"бренд|производител")),
     ("warehouse", re.compile(r"склад|торгов\w*\s+точк|точк\w*\s+продаж|магазин|торговых точ|по точкам")),
     ("status", re.compile(r"статус|отмен[её]н|отмены")),
-    ("customer", re.compile(r"клиент|покупател")),
+    ("customer", re.compile(r"клиент|покупател|контрагент")),  # «контрагент» — клиент в выгрузках 1С
     ("product", re.compile(r"товар|продукт|позици|издели|артикул|sku|наименован|номенклатур")),
 ]
 
