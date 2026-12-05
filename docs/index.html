@@ -690,7 +690,7 @@
           <a class="btn magnetic" href="https://github.com/M3etis/Offline-Sales-Analytics/releases/latest"><svg class="ic ic-down"><use href="#i-download" /></svg><span data-i18n="hero.cta">Скачать для macOS</span></a>
           <a class="btn btn-ghost magnetic" href="https://github.com/M3etis/Offline-Sales-Analytics"><svg class="ic" viewBox="0 0 16 16"><use href="#i-gh" /></svg><span data-i18n="hero.gh">Исходный код</span></a>
         </div>
-        <p class="meta" data-i18n="hero.meta">v1.2.0 · macOS, Linux, Windows · Открытый код · Бесплатно</p>
+        <p class="meta" data-i18n="hero.meta">v1.3.0 · macOS, Linux, Windows · Открытый код · Бесплатно</p>
         <ul class="chips">
           <li data-i18n="chip.1">Вопросы на русском</li>
           <li data-i18n="chip.2">SQL без SQL</li>
@@ -1008,7 +1008,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1<button type="button" class="c
           <h2 data-i18n-lines="faq.title"><span class="line"><span class="line-in">Вопросы и ответы</span></span></h2>
         </div>
         <div class="faq">
-          <details><summary><span data-i18n="q.1">Точно ничего не уходит в интернет?</span><span class="pm" aria-hidden="true"></span></summary><div class="ans"><p data-i18n="a.1">Да. Модель работает через Ollama на вашем компьютере, база — локальная DuckDB, речь распознаёт Whisper. Интернет нужен один раз — скачать модель; desktop-версия приходит уже с ней.</p></div></details>
+          <details><summary><span data-i18n="q.1">Точно ничего не уходит в интернет?</span><span class="pm" aria-hidden="true"></span></summary><div class="ans"><p data-i18n="a.1">Да. Модель работает через Ollama на вашем компьютере, база — локальная DuckDB, речь распознаёт Whisper. Интернет нужен один раз — скачать модель; desktop-версия приходит уже с ней. Облачную модель можно подключить по желанию: она выключена по умолчанию, и администратор включает её только после предупреждения о том, какие данные уйдут провайдеру.</p></div></details>
           <details><summary><span data-i18n="q.2">Нужно ли знать SQL?</span><span class="pm" aria-hidden="true"></span></summary><div class="ans"><p data-i18n="a.2">Нет. Пишите как коллеге: «сравни выручку Алматы и Астаны по месяцам». SQL можно раскрыть и проверить, но писать его не придётся.</p></div></details>
           <details><summary><span data-i18n="q.3">Подойдёт ли мой компьютер?</span><span class="pm" aria-hidden="true"></span></summary><div class="ans"><p data-i18n="a.3">Это зависит от объёма памяти и видеоядра. Приложение само оценит конфигурацию и предложит самую сильную модель, которая на ней поместится, — примерную картину для своей машины можно посмотреть в разделе «Модели». Скорость ответа зависит и от модели, и от железа.</p></div></details>
           <details><summary><span data-i18n="q.4">Какие файлы можно загрузить?</span><span class="pm" aria-hidden="true"></span></summary><div class="ans"><p data-i18n="a.4">CSV, Excel (.xlsx и .xls), базы DuckDB и SQLite, а также файл по ссылке. Несколько таблиц из одной базы связываются автоматически.</p></div></details>
@@ -1027,7 +1027,20 @@ powershell -ExecutionPolicy Bypass -File start.ps1<button type="button" class="c
         </div>
         <div class="log">
           <article class="rel reveal-card">
-            <div class="rel-v">v1.2.0<small data-i18n="log.d3">Ноябрь 2026</small><span class="latest" data-i18n="log.latest">Последний</span></div>
+            <div class="rel-v">v1.3.0<small data-i18n="log.d4">Декабрь 2026</small><span class="latest" data-i18n="log.latest">Последний</span></div>
+            <div>
+              <h3 data-i18n="log.t4">Трудные вопросы считает код</h3>
+              <ul>
+                <li data-i18n="log.4.1">Готовые расчёты для вопросов с подвохом: топ-N в каждой группе (ничьи делят место), «какие товары дают 80 % выручки», динамика любого показателя по месяцам и кварталам, «последние 3 месяца против предыдущих трёх», доля выручки возвратов.</li>
+                <li data-i18n="log.4.2">Однозначные ответы — итоги, разрезы, сравнения, лидеры в группах, ряд показателя — собирает код, без ожидания модели.</li>
+                <li data-i18n="log.4.3">Составные вопросы не теряют условий: что расчёт понял не целиком, уходит в SQL; новые периоды — полугодия, «9 месяцев», с начала года, вчера, диапазоны дней.</li>
+                <li data-i18n="log.4.4">Облачная модель по желанию: подписка Claude, Cursor, ChatGPT или API-ключ провайдера. Выключена по умолчанию, включается только после предупреждения о передаче данных.</li>
+                <li data-i18n="log.4.5">Светлая тема по контрасту соответствует WCAG AA.</li>
+              </ul>
+            </div>
+          </article>
+          <article class="rel reveal-card">
+            <div class="rel-v">v1.2.0<small data-i18n="log.d3">Ноябрь 2026</small></div>
             <div>
               <h3 data-i18n="log.t3">Точные ответы на любых данных</h3>
               <ul>
@@ -1052,7 +1065,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1<button type="button" class="c
         <h2 data-i18n="cta.title">Спросите свои данные.</h2>
         <p data-i18n="cta.lead">Бесплатно, с открытым кодом и без единого байта в облако.</p>
         <div class="actions">
-          <a class="btn magnetic" href="https://github.com/M3etis/Offline-Sales-Analytics/releases/latest"><svg class="ic ic-down"><use href="#i-download" /></svg><span data-i18n="cta.btn">Скачать v1.2.0</span></a>
+          <a class="btn magnetic" href="https://github.com/M3etis/Offline-Sales-Analytics/releases/latest"><svg class="ic ic-down"><use href="#i-download" /></svg><span data-i18n="cta.btn">Скачать v1.3.0</span></a>
           <a class="btn btn-ghost magnetic" href="https://github.com/M3etis/Offline-Sales-Analytics#readme" data-i18n="cta.docs">Документация</a>
         </div>
       </div>
@@ -1095,7 +1108,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1<button type="button" class="c
       "hero.title": ["Ask your data.", "The answer stays on your Mac."],
       "hero.lead": "Ask about sales in plain words or out loud — a local model writes the SQL, runs it in DuckDB and shows a table, a chart and the takeaway. No cloud, no subscriptions, no uploads.",
       "hero.cta": "Download for macOS", "hero.gh": "Source code",
-      "hero.meta": "v1.2.0 · macOS, Linux, Windows · Open source · Free",
+      "hero.meta": "v1.3.0 · macOS, Linux, Windows · Open source · Free",
       "hero.hint": "The window is live — pick a question under the input.",
       "chip.1": "Plain-language questions", "chip.2": "SQL without SQL", "chip.3": "Voice", "chip.4": "Dashboard", "chip.5": "Model picked for your hardware",
       "app.dash": "Dashboard", "app.assistant": "Assistant", "app.history": "History", "app.data": "Data", "app.settings": "Settings", "app.upload": "Data upload", "app.dict": "Column dictionary", "app.models": "Models", "app.local": "Local", "app.users": "Users",
@@ -1155,13 +1168,19 @@ powershell -ExecutionPolicy Bypass -File start.ps1<button type="button" class="c
       "inst.d3.t": "Load your data", "inst.d3.p": "Ollama and the model are inside — no Python or Node.js needed.",
       "inst.req": "Memory and disk requirements depend on the chosen model — the app picks one for your computer. Running from source needs Python 3.9+ and Node.js 20+.",
       "faq.kicker": "FAQ", "faq.title": ["Questions & answers"],
-      "q.1": "Does anything really never leave my computer?", "a.1": "Yes. The model runs in Ollama on your machine, the database is a local DuckDB, speech is recognised by Whisper. You need the internet once — to download the model; the desktop build already ships with one.",
+      "q.1": "Does anything really never leave my computer?", "a.1": "Yes. The model runs in Ollama on your machine, the database is a local DuckDB, speech is recognised by Whisper. You need the internet once — to download the model; the desktop build already ships with one. A cloud model is optional: it is off by default, and an admin can turn it on only after a warning about which data goes to the provider.",
       "q.2": "Do I need to know SQL?", "a.2": "No. Write as you would to a colleague: “compare Almaty and Astana revenue by month”. You can expand the SQL and check it, but you never have to write it.",
       "q.3": "Will my computer handle it?", "a.3": "It depends on memory and the GPU. The app assesses your configuration and suggests the strongest model that fits — see the Models section for a rough picture of your machine. Answer speed depends on both the model and the hardware.",
       "q.4": "Which files can I load?", "a.4": "CSV, Excel (.xlsx and .xls), DuckDB and SQLite databases, and a file by link. Several tables from one database are linked automatically.",
       "q.5": "Can a team use it?", "a.5": "Yes. An admin creates users and grants per-section permissions: dashboard only for some, assistant and data upload for others.",
       "q.6": "How much does it cost?", "a.6": "Nothing. It's open source under the ISC license — use, change and share it with attribution.",
       "log.kicker": "Changelog", "log.title": ["What's new"], "log.latest": "Latest",
+      "log.d4": "December 2026", "log.t4": "Hard questions are computed by code",
+      "log.4.1": "Ready calculations for tricky questions: top N in each group (ties share a place), \"which products make 80% of revenue\", any metric by month and quarter, \"last 3 months vs the previous three\", revenue share of returns.",
+      "log.4.2": "Unambiguous answers — totals, breakdowns, comparisons, leaders in groups, a metric over time — are assembled by code, without waiting for the model.",
+      "log.4.3": "Compound questions keep their conditions: anything a calculation does not fully cover goes to SQL; new periods — half-years, \"9 months\", year to date, yesterday, day ranges.",
+      "log.4.4": "An optional cloud model: a Claude, Cursor or ChatGPT subscription, or a provider API key. Off by default, turned on only after a warning about the data sent.",
+      "log.4.5": "The light theme meets WCAG AA contrast.",
       "log.d3": "November 2026", "log.t3": "Accurate answers on any data",
       "log.3.1": "Typical questions are computed by verified queries: periods, comparisons, breakdowns, returns, churn, ABC, forecast, summary.",
       "log.3.2": "Works with any data: Russian and English headers, multi-sheet 1C exports, links between sheets.",
@@ -1170,7 +1189,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1<button type="button" class="c
       "log.3.5": "Launch scripts leave other apps on the ports alone and switch to a free port.",
       "log.3.6": "Text and voice questions, CSV / XLSX / DuckDB / SQLite / URL import, dashboard, model manager, desktop build.",
       "log.all": "All releases on GitHub →",
-      "cta.title": "Ask your own data.", "cta.lead": "Free, open source, and not a single byte to the cloud.", "cta.btn": "Download v1.2.0", "cta.docs": "Documentation",
+      "cta.title": "Ask your own data.", "cta.lead": "Free, open source, and not a single byte to the cloud.", "cta.btn": "Download v1.3.0", "cta.docs": "Documentation",
       "foot.rel": "Releases", "foot.ds": "Design system", "foot.issues": "Report an issue",
       "theme.auto": "Theme: auto", "theme.light": "Theme: light", "theme.dark": "Theme: dark",
       "title": "Offline Sales Analytics — an AI sales analyst that works offline"
