@@ -287,7 +287,8 @@ _QUARTER_WORDS = {"1": 1, "2": 2, "3": 3, "4": 4, "перв": 1, "втор": 2, 
                   "i": 1, "ii": 2, "iii": 3, "iv": 4}
 _QTOK = r"(?:[1-4]|перв\w*|втор\w*|трет\w*|четв[её]рт\w*|iv|iii|ii|i)(?:[\s\-]*(?:й|ий|ый|ой|м|го|ом))?"
 # Один квартал или перечисление: «3 квартал», «1-м квартале», «1 и 3 квартал», «первый и третий кварталы»
-_QUARTER_RE = re.compile(r"(?<![a-zа-яё0-9])((?:" + _QTOK + r"\s*(?:,|и)\s*)*" + _QTOK + r")\s*квартал\w*(?:\s+(20\d{2}))?")
+_QUARTER_RE = re.compile(r"(?<![a-zа-яё0-9])((?:" + _QTOK + r"\s*(?:,|и)\s*)*" + _QTOK + r")\s*(?:квартал\w*|кв\b\.?)"
+                         r"(?:\s+(20\d{2}))?")
 _QTOK_RE = re.compile(r"[1-4]|перв|втор|трет|четв|iv|iii|ii|i")
 _Q_RE = re.compile(r"\bq([1-4])(?:\s*(20\d{2}))?")
 _LAST_N_QUARTERS_RE = re.compile(r"последни\w*\s+(\d)\s+квартал\w*")
@@ -299,6 +300,29 @@ _AMOUNT_BEFORE_RE = re.compile(r"(?:больше|меньше|более|мен�
 # Связка двух периодов в один диапазон: «с января по март», «2024–2025», «с 01.01 по 31.03»
 _RANGE_SEP_RE = re.compile(r"^\s*(?:по|до|[-–—])\s*$")
 
+_MONTH_STEM = r"(январ|феврал|март|апрел|ма(?=[йяею])|июн|июл|август|сентябр|октябр|ноябр|декабр)[а-яё]*"
+_YEAR_OPT = r"(?:\s+(20\d{2})(?![\d.\-/]))?"
+# «1–10 октября», «с 1 по 15 октября»
+_DAY_RANGE_RE = re.compile(r"(?<![\d.])(\d{1,2})\s*(?:[-–—]|по|до)\s*(\d{1,2})\s+" + _MONTH_STEM + _YEAR_OPT)
+# «5 октября», «за 15 июля 2026»
+_DAY_MONTH_RE = re.compile(r"(?<![\d.,])(\d{1,2})(?:-?(?:го|е))?\s+" + _MONTH_STEM + _YEAR_OPT)
+# «первая и вторая половина июля», «вторая половина октября»
+_HALF_TOK = r"(перв\w*|втор\w*)"
+_MONTH_HALF_RE = re.compile(_HALF_TOK + r"\s+(?:и\s+" + _HALF_TOK + r"\s+)?половин\w*\s+" + _MONTH_STEM + _YEAR_OPT)
+# «1 полугодие 2026», «первое и второе полугодие», «H1 2026»
+_HY_TOK = r"(1|2|перв\w*|втор\w*)(?:[\s\-]*(?:е|ое|ой|м|го|ом|й))?"
+_HALF_YEAR_RE = re.compile(r"(?<![a-zа-яё0-9])" + _HY_TOK + r"\s*(?:и\s*" + _HY_TOK + r"\s*)?полугоди\w*" + _YEAR_OPT
+                           + r"|(?<![a-z0-9])h([12])(?:\s*(20\d{2}))?(?![a-z0-9])")
+# «9 месяцев 2026», «за 9 месяцев этого года»
+_N_MONTHS_OF_YEAR_RE = re.compile(r"(?<![\d.])(\d{1,2})\s+месяц\w*\s+(?:(20\d{2})|(?:эт\w+|текущ\w*)\s+год\w*)")
+# «10.2026», «2026-10»
+_NUM_MONTH_RE = re.compile(r"(?<![\d.])(\d{1,2})[./](20\d{2})(?![\d.])|(?<![\d\-])(20\d{2})-(\d{1,2})(?![\d\-])")
+# «в декабре прошлого года» — год месяца задан относительно
+_REL_YEAR_RE = re.compile(r"\s+(позапрошл|прошл|предыдущ|эт|текущ)\w*\s+год\w*")
+_REL_YEAR_SHIFT = {"позапрошл": 2, "прошл": 1, "предыдущ": 1, "эт": 0, "текущ": 0}
+_WORD_COUNT = {"один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6,
+               "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "двенадцать": 12}
+
 
 @dataclass
 class Period:
@@ -306,7 +330,7 @@ class Period:
     start: date          # включительно
     end: date            # исключительно
     complete: bool = True
-    kind: str = "custom"  # month / quarter / year / days / custom
+    kind: str = "custom"  # month / quarter / half / year / days / custom
     days: int = field(default=0)
 
     @property
@@ -388,6 +412,9 @@ def previous_period(p: Period) -> Period:
         return quarter_period(s.year, (s.month - 1) // 3 + 1)
     if p.kind == "year":
         return year_period(p.start.year - 1)
+    if p.kind == "half":
+        s = _add_months(p.start, -6)
+        return half_year_period(s.year, 1 if s.month == 1 else 2)
     length = (p.end - p.start).days
     return Period(f"предыдущие {length} дн.", p.start - timedelta(days=length), p.start, kind="days", days=length)
 
@@ -436,6 +463,83 @@ def _parse_periods(q: str, data_start: date, data_end: date) -> tuple[list[tuple
     def taken(s: int, e: int) -> bool:
         return any(s < te and ts < e for ts, te in spans)
 
+    def add(pos: int, p: Period, span: tuple[int, int]) -> None:
+        found.append((pos, p))
+        spans.append(span)
+
+    def month_year(stem: str, year: Optional[str]) -> tuple[int, int]:
+        month = _month_num(stem)
+        return month, int(year) if year else _latest_year(month, data_end)
+
+    for m in _DAY_RANGE_RE.finditer(ql):
+        month, year = month_year(m.group(3), m.group(4))
+        try:
+            d1, d2 = date(year, month, int(m.group(1))), date(year, month, int(m.group(2)))
+        except ValueError:
+            continue
+        if d2 >= d1:
+            add(m.start(), Period(f"{_fmt(d1)}–{_fmt(d2)}", d1, d2 + timedelta(days=1), kind="custom"), m.span())
+    for m in _MONTH_HALF_RE.finditer(ql):
+        if taken(*m.span()):
+            continue
+        month, year = month_year(m.group(3), m.group(4))
+        first = month_period(year, month)
+        mid = first.start + timedelta(days=15)
+        halves = {"перв": Period(f"1–15 {MONTH_NAMES[month - 1]} {year}", first.start, mid, kind="custom"),
+                  "втор": Period(f"16–{first.end_inclusive.day} {MONTH_NAMES[month - 1]} {year}", mid, first.end,
+                                 kind="custom")}
+        for i, tok in enumerate(t for t in (m.group(1), m.group(2)) if t):
+            add(m.start() + i, halves[tok[:4]], m.span())
+    for m in _DAY_MONTH_RE.finditer(ql):
+        if taken(*m.span()):
+            continue
+        month, year = month_year(m.group(2), m.group(3))
+        try:
+            d = date(year, month, int(m.group(1)))
+        except ValueError:
+            continue
+        add(m.start(), Period(_fmt(d), d, d + timedelta(days=1), kind="days", days=1), m.span())
+    for m in _HALF_YEAR_RE.finditer(ql):
+        toks = [t for t in (m.group(1), m.group(2), m.group(4)) if t]
+        year_s = m.group(3) or m.group(5)
+        for i, tok in enumerate(toks):
+            h = 1 if tok[0] in "1п" else 2
+            year = int(year_s) if year_s else (
+                data_end.year if half_year_period(data_end.year, h).start <= data_end else data_end.year - 1)
+            add(m.start() + i, half_year_period(year, h), m.span())
+    for m in _N_MONTHS_OF_YEAR_RE.finditer(ql):
+        n = int(m.group(1))
+        if not 1 <= n <= 12:
+            continue
+        year = int(m.group(2)) if m.group(2) else data_end.year
+        start = date(year, 1, 1)
+        add(m.start(), Period(f"{n} мес. {year}", start, _add_months(start, n), kind="custom"), m.span())
+    for m in _NUM_MONTH_RE.finditer(ql):
+        if taken(*m.span()):
+            continue
+        month, year = (int(m.group(1)), int(m.group(2))) if m.group(1) else (int(m.group(4)), int(m.group(3)))
+        if 1 <= month <= 12:
+            add(m.start(), month_period(year, month), m.span())
+
+    to_date = [
+        (r"с\s+начала\s+(?:этого\s+|текущего\s+)?года", lambda: _to_date(date(data_end.year, 1, 1), data_end, "с начала года")),
+        (r"с\s+начала\s+(?:этого\s+|текущего\s+)?квартала",
+         lambda: _to_date(_current_quarter(data_end).start, data_end, "с начала квартала")),
+        (r"с\s+начала\s+(?:этого\s+|текущего\s+)?месяца",
+         lambda: _to_date(data_end.replace(day=1), data_end, "с начала месяца")),
+        (r"(?<![а-яё])позавчера", lambda: _day(data_end - timedelta(days=2), "позавчера")),
+        (r"(?<![а-яё])вчера", lambda: _day(data_end - timedelta(days=1), "вчера")),
+        (r"(?<![а-яё])сегодня", lambda: _day(data_end, "сегодня")),
+        (r"позапрошл\w*\s+месяц\w*", lambda: _prev_month_of(_add_months(data_end.replace(day=1), -1))),
+        (r"позапрошл\w*\s+квартал\w*", lambda: _before_last_quarter(data_end)),
+        (r"позапрошл\w*\s+год\w*", lambda: year_period(data_end.year - 2)),
+        (r"(?<![а-яё])(?:эт\w+|текущ\w*)\s+квартал\w*", lambda: _current_quarter(data_end)),
+    ]
+    for pat, make in to_date:
+        for m in re.finditer(pat, ql):
+            if not taken(*m.span()):
+                add(m.start(), make(), m.span())
+
     for m in _LAST_N_QUARTERS_RE.finditer(ql):
         # «за последние 3 квартала» — три последних полных квартала одним периодом, а не 3-й квартал
         n = int(m.group(1))
@@ -474,24 +578,28 @@ def _parse_periods(q: str, data_start: date, data_end: date) -> tuple[list[tuple
             continue
         stem = m.group(1)
         month = next(n for p, n in _MONTHS if p == stem)
+        rel = None if m.group(2) else _REL_YEAR_RE.match(ql, m.end())
         if m.group(2):
             year = int(m.group(2))
+        elif rel:
+            # «в декабре прошлого года» — один месяц, а не сравнение «2025 год» и «декабрь»
+            year = data_end.year - _REL_YEAR_SHIFT[rel.group(1)]
         else:
             # Без года — последний такой месяц в данных
             year = data_end.year if month <= data_end.month else data_end.year - 1
         found.append((m.start(), month_period(year, month)))
-        spans.append(m.span())
+        spans.append((m.start(), rel.end() if rel else m.end()))
 
     rel = [
-        (r"(прошл\w*|предыдущ\w*|последн\w*)\s+квартал", lambda: last_full_quarter(data_end)),
-        (r"(прошл\w*|предыдущ\w*)\s+месяц", lambda: _prev_month_of(data_end)),
+        (r"(?<![а-яё])(прошл\w*|предыдущ\w*|последн\w*)\s+квартал", lambda: last_full_quarter(data_end)),
+        (r"(?<![а-яё])(прошл\w*|предыдущ\w*)\s+месяц", lambda: _prev_month_of(data_end)),
         (r"последн\w*\s+месяц(?!ев|а\b)", lambda: last_full_month(data_end)),
         (r"(эт\w+|текущ\w*)\s+месяц", lambda: _current_month(data_end)),
-        (r"(прошл\w*|предыдущ\w*)\s+год", lambda: year_period(data_end.year - 1)),
+        (r"(?<![а-яё])(прошл\w*|предыдущ\w*)\s+год", lambda: year_period(data_end.year - 1)),
         # «за последний год» — 12 месяцев до конца данных; раньше период не узнавался и ответ был за всё время
         (r"последн\w*\s+год(?!ов)", lambda: days_period(365, data_end, "последние 12 мес.")),
         (r"(эт\w+|текущ\w*)\s+год", lambda: year_period(data_end.year)),
-        (r"(прошл\w*|последн\w*|предыдущ\w*)\s+недел\w*|за\s+недел\w*", lambda: days_period(7, data_end, "последние 7 дней")),
+        (r"(?<![а-яё])(прошл\w*|последн\w*|предыдущ\w*)\s+недел\w*|за\s+недел\w*", lambda: days_period(7, data_end, "последние 7 дней")),
     ]
     for pat, make in rel:
         for m in re.finditer(pat, ql):
@@ -500,11 +608,18 @@ def _parse_periods(q: str, data_start: date, data_end: date) -> tuple[list[tuple
             found.append((m.start(), make()))
             spans.append(m.span())
 
-    for m in re.finditer(r"последни\w*\s+(\d{1,3})\s+(дн|недел|месяц)", ql):
+    words = "|".join(_WORD_COUNT)
+    for m in re.finditer(r"последни\w*\s+(\d{1,3}|" + words + r"|пол)\s*(дн|недел|месяц|год)", ql):
         if taken(*m.span()):
             continue
-        n = int(m.group(1))
-        unit = m.group(2)
+        n, unit = m.group(1), m.group(2)
+        if n == "пол":
+            if unit != "год":
+                continue
+            n, unit = 6, "месяц"  # «последние полгода»
+        n = int(n) if n.isdigit() else _WORD_COUNT[n]
+        if unit == "год":
+            continue
         days = n * (7 if unit == "недел" else 30 if unit == "месяц" else 1)
         word = {"дн": "дн.", "недел": "нед.", "месяц": "мес."}[unit]
         found.append((m.start(), days_period(days, data_end, f"последние {n} {word}")))
@@ -584,6 +699,37 @@ def _current_month(data_end: date) -> Period:
     return month_period(s.year, s.month)
 
 
+def _month_num(stem: str) -> int:
+    return next(n for p, n in _MONTHS if p == stem)
+
+
+def _latest_year(month: int, data_end: date) -> int:
+    """Месяц без года — последний такой месяц в данных."""
+    return data_end.year if month <= data_end.month else data_end.year - 1
+
+
+def half_year_period(year: int, h: int) -> Period:
+    start = date(year, 1 if h == 1 else 7, 1)
+    return Period(f"{h} полугодие {year}", start, _add_months(start, 6), kind="half")
+
+
+def _day(d: date, label: str) -> Period:
+    return Period(f"{label} ({_fmt(d)})", d, d + timedelta(days=1), kind="days", days=1)
+
+
+def _to_date(start: date, data_end: date, label: str) -> Period:
+    return Period(f"{label} ({_fmt(start)}–{_fmt(data_end)})", start, data_end + timedelta(days=1), kind="custom")
+
+
+def _before_last_quarter(data_end: date) -> Period:
+    s = _add_months(last_full_quarter(data_end).start, -3)
+    return quarter_period(s.year, (s.month - 1) // 3 + 1)
+
+
+def _current_quarter(data_end: date) -> Period:
+    return quarter_period(data_end.year, (data_end.month - 1) // 3 + 1)
+
+
 # «рост» — целым корнем: не «пРОСТо» и не «Ростов»
 COMPARISON_RE = re.compile(r"сравн|\bvs\b|против|по сравнению|изменил|изменени|динамика месяц к месяцу|месяц к месяцу|"
                            r"(?<![а-яё])рост(?!ов)|прирост|упал|вырос")
@@ -617,7 +763,9 @@ def unresolved_words(q: str, values_by_column: dict[str, list[str]], roles: dict
         col_stems = [st for c in columns for st in column_stems(c)]
     out = []
     candidates = [m.group(1) for m in _ENTITY_AFTER_PREP_RE.finditer(ql)]
-    candidates += [w for w in _LATIN_WORD_RE.findall(ql) if w not in _KNOWN_LATIN and not re.fullmatch(r"q[1-4]", w)]
+    # «q3», «iii квартал», «h1»: номер периода, а не название из данных
+    candidates += [w for w in _LATIN_WORD_RE.findall(ql)
+                   if w not in _KNOWN_LATIN and not re.fullmatch(r"q[1-4]|h[12]|i{1,3}|iv|ytd|mtd|qtd", w)]
     for w in dict.fromkeys(candidates):
         if _KNOWN_WORD_RE.match(w) or _MONTH_RE.search(w):
             continue
