@@ -69,6 +69,15 @@ class HardQuestionRoutingTest(unittest.TestCase):
         self.assertEqual((p.kind, p.kwargs["dim"], p.kwargs["months"], p.kwargs["ascending"]),
                          ("change_by_dimension", "brand", 3, False))
 
+    def test_least_quantity_in_each_group_is_quantity(self):
+        # «с наименьшим количеством» не узнавалось как штуки: топ в каждом регионе молча считался по выручке
+        p = plan("Топ-2 товара с наименьшим количеством в каждом регионе")
+        self.assertEqual((p.kind, p.kwargs["metric"], p.kwargs["ascending"]), ("group_top", "quantity", True))
+        self.assertEqual(plan("Товар с наибольшим количеством в каждом регионе").kwargs["metric"], "quantity")
+        # Количество заказов — по-прежнему заказы
+        self.assertEqual(plan("Топ-3 товара с наибольшим количеством заказов в каждом регионе").kwargs["metric"],
+                         "orders")
+
 
 
 def _conn():
@@ -119,6 +128,35 @@ class HardQuestionCalcTest(unittest.TestCase):
         self.assertEqual([r["period"] for r in rows], ["2 квартал 2026 (неполный)", "3 квартал 2026", "4 квартал 2026 (неполный)"])
         self.assertEqual(rows[1]["avg_discount"], 5.67)
         self.assertIn("п.п.", note)
+
+    def test_metric_dynamics_answer_skips_partial_periods(self):
+        # Изменение к неполному периоду код не считает, а модель досчитывала его сама: «−0,8 п.п.»
+        span = (self.ctx.data_start, self.ctx.data_end)
+        q = "Как менялась средняя скидка по кварталам?"
+        p = plan(q)
+        rows, note = insights.timeline(self.conn, self.ctx, "quarter", metric="avg_discount")
+        text = pipeline.plan_answer(q, p, rows, p.value_key, note, "тенге", span)
+        self.assertNotIn("п.п.", text)
+        self.assertIn("- 3 квартал 2026: 5,7 % — предыдущий период неполный, сравнивать с ним некорректно", text)
+        self.assertIn("- 4 квартал 2026 (неполный): 1,3 % — неполный период, изменение не считаем", text)
+
+        q = "Как менялась средняя скидка по месяцам?"
+        p = plan(q)
+        rows, note = insights.timeline(self.conn, self.ctx, "month", metric="avg_discount")
+        text = pipeline.plan_answer(q, p, rows, p.value_key, note, "тенге", span)
+        self.assertIn("- август 2026: 10,0 % (+5,0 п.п. к периоду «июль 2026»)", text)
+        self.assertIn("Самый сильный рост: август 2026 (+5,0 п.п.).", text)
+        self.assertIn("Самое сильное снижение: сентябрь 2026 (−8,0 п.п.).", text)
+        self.assertIn("- декабрь 2026 (неполный): 0,0 % — неполный период, изменение не считаем", text)
+        # Модели в «подробном» режиме та же подсказка: у неполных периодов изменения нет
+        self.assertIn("декабрь 2026 (неполный) — 0,0 % (изменение не считаем)", pipeline.direct_answer(q, p, rows, p.value_key))
+
+    def test_return_words_are_not_unknown_names(self):
+        # «у возвратов» считалось неузнанным названием: готовый расчёт отбрасывался, а SQL модели
+        # фильтровал status = 'returned' и делил возвраты сами на себя — 100 %
+        from app.domain.ai.question_parser import unresolved_words
+        self.assertEqual(unresolved_words("Какая доля выручки у возвратов returned?", self.ctx.values, self.ctx.roles), [])
+        self.assertEqual(unresolved_words("Сколько выручки у возвращённых заказов?", self.ctx.values, self.ctx.roles), [])
 
     def test_growth_over_last_three_months(self):
         rows, note = insights.change_by_dimension(self.conn, self.ctx, "brand", months=3, ascending=False)

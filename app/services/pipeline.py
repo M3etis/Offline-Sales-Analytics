@@ -594,12 +594,15 @@ def direct_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_
         unit = "п.п." if ch_key == "change_pp" else "%"
         kind = kind_of(metric, [r.get(metric) for r in rows])
         parts = []
-        for r in rows:
+        for i, r in enumerate(rows):
             ch = r.get(ch_key)
             val = format_value(r.get(metric), kind)
             delta = f"{ch:+.1f}".replace(".", ",").replace("-", "−") if ch is not None else None
-            parts.append(f"{r['period']} — {val}" + (f" ({delta} {unit})" if delta else ""))
-        return "ОТВЕТ НА ВОПРОС (все периоды по порядку, перечисли каждый): " + "; ".join(parts) + "."
+            # Пустое изменение — неполный период или его сосед: модель досчитывала его сама («−0,8 п.п.»)
+            suffix = f" ({delta} {unit})" if delta else " (изменение не считаем)" if i else ""
+            parts.append(f"{r['period']} — {val}{suffix}")
+        return ("ОТВЕТ НА ВОПРОС (все периоды по порядку, перечисли каждый; где изменение не считаем — "
+                "не вычисляй его сам): " + "; ".join(parts) + ".")
     if plan.kind == "abc" and "abc_class" in rows[0]:
         label = next(k for k, v in rows[0].items() if isinstance(v, str) and k != "abc_class")
         groups = {c: [r for r in rows if r["abc_class"] == c] for c in "ABC"}
@@ -929,12 +932,21 @@ def list_answer(rows: list[dict], total: Optional[int] = None, show: int = 20) -
     return f"Найдено: {n}.\n" + "\n".join(lines) + more
 
 
-def growth_answer(rows: list[dict]) -> str:
-    """Изменение выручки по периодам — все периоды подряд, с самым сильным ростом и падением."""
+def growth_answer(rows: list[dict], metric: str = "revenue") -> str:
+    """Изменение показателя по периодам — все периоды подряд, с самым сильным ростом и падением.
+
+    Для выручки — revenue_change_pct, для другого показателя — change_pp (п.п.) или change_pct из timeline.
+    """
+    if metric == "revenue":
+        ch_key, kind = "revenue_change_pct", "money"
+    else:
+        ch_key = "change_pp" if rows and "change_pp" in rows[0] else "change_pct"
+        kind = kind_of(metric, [r.get(metric) for r in rows])
+    fmt = _pct if ch_key != "change_pp" else (lambda v: f"{v:+.1f}".replace(".", ",").replace("-", "−") + " п.п.")
     lines, changes = [], []
     for r in rows:
-        ch = r.get("revenue_change_pct")
-        val = format_value(r.get("revenue"), "money")
+        ch = r.get(ch_key)
+        val = format_value(r.get(metric), kind)
         if ch is None:
             if "неполный" in str(r.get("period")):
                 note = " — неполный период, изменение не считаем"
@@ -944,16 +956,22 @@ def growth_answer(rows: list[dict]) -> str:
                 note = ""
             lines.append(f"- {r['period']}: {val}{note}")
         else:
-            lines.append(f"- {r['period']}: {val} ({_pct(ch)} к периоду «{r.get('compared_to')}»)")
+            lines.append(f"- {r['period']}: {val} ({fmt(ch)} к периоду «{r.get('compared_to')}»)")
             changes.append((ch, r["period"]))
-    text = "Изменение выручки к предыдущему периоду:\n" + "\n".join(lines)
+    what = "выручки" if metric == "revenue" else f"показателя «{_label(metric)}»"
+    text = f"Изменение {what} к предыдущему периоду:\n" + "\n".join(lines)
     if changes:
         up, down = max(changes), min(changes)
         # «Выросла» — только при росте: при одном снижении было «выросла: октябрь (−16,3 %)»
+        if metric == "revenue":
+            grew, fell = "Сильнее всего выручка выросла", "Сильнее всего снизилась"
+        else:
+            # Без глагола: род у показателей разный («средний чек», «скидка», «заказы»)
+            grew, fell = "Самый сильный рост", "Самое сильное снижение"
         if up[0] > 0:
-            text += f"\n\nСильнее всего выручка выросла: {up[1]} ({_pct(up[0])})."
+            text += f"\n\n{grew}: {up[1]} ({fmt(up[0])})."
         if down[0] < 0:
-            text += f"{chr(10) * 2 if up[0] <= 0 else ' '}Сильнее всего снизилась: {down[1]} ({_pct(down[0])})."
+            text += f"{chr(10) * 2 if up[0] <= 0 else ' '}{fell}: {down[1]} ({fmt(down[0])})."
     return text
 
 
@@ -963,7 +981,9 @@ def growth_answer(rows: list[dict]) -> str:
 # «почему» и открытые вопросы (сводка, рекомендации) по-прежнему пишет модель.
 
 #: Расчёты, ответ на которые однозначен и собирается из строк
-_TEMPLATE_KINDS = {"totals", "breakdown", "compare", "customers_overview", "churned_customers", "group_top"}
+#: timeline — только ряд другого показателя («как менялась средняя скидка»): модель досчитывала изменения
+#: к неполным периодам, которые код намеренно не считает. Ряд выручки по-прежнему пересказывает модель
+_TEMPLATE_KINDS = {"totals", "breakdown", "compare", "customers_overview", "churned_customers", "group_top", "timeline"}
 #: Вопрос просит рассуждения, а не цифры — пишет модель
 _OPEN_QUESTION_RE = re.compile(r"почему|объясни|проанализ|подробн|рекомендац|вывод|оцени|совет|"
                                r"как\s+(?:увелич|повыс|улучш|исправ)|что\s+делать")
@@ -1145,6 +1165,10 @@ def plan_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_ke
         return _compare_text(plan, rows, note, currency)
     if plan.kind == "group_top":
         return _group_top_text(plan, rows, currency, data_range)
+    if plan.kind == "timeline":
+        metric = plan.kwargs.get("metric", "revenue")
+        # По дням за год — сотни строк: такой ряд в ответ не помещается, хватит таблицы
+        return growth_answer(rows, metric) if metric != "revenue" and metric in rows[0] and len(rows) <= 40 else None
     if plan.kind == "customers_overview":
         return _customers_text(question, plan, rows, note, currency, data_range)
     if plan.kind == "churned_customers" and (note or "").startswith("ОТВЕТ НА ВОПРОС: "):
