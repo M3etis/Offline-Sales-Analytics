@@ -137,9 +137,9 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
 
 
 def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
-           data_start: Optional[date], data_end: Optional[date],
-           prev_question: Optional[str], extra_filters: Optional[dict[str, list[str]]],
-           parsed: dict[str, Any]) -> Optional[Plan]:
+           data_start: date | None, data_end: date | None,
+           prev_question: str | None, extra_filters: dict[str, list[str]] | None,
+           parsed: dict[str, Any]) -> Plan | None:
     q = question.lower()
     # «этот месяц / этот год» — период, а не ссылка на прошлый ответ
     if _PRONOUN_RE.search(re.sub(r"(?<![а-яё])(?:эт\w+|текущ\w*)\s+(?:месяц|год|квартал|недел)\w*", " ", q)):
@@ -437,12 +437,18 @@ def _mark(spans: list[tuple[int, int]], rx: re.Pattern | str, q: str) -> None:
 
 
 def _residual_words(parsed: dict[str, Any], roles: dict[str, str], values: dict[str, list[str]],
-                    data_start: Optional[date], data_end: Optional[date]) -> list[str]:
+                    data_start: date | None, data_end: date | None) -> list[str]:
     """Слова вопроса, которые не съел ни один слот и которые не служебные."""
+    from app.domain.ai.column_roles import column_stems
+    from app.domain.ai.column_roles import tokens as col_tokens
     from app.domain.ai.question_parser import (
-        DIMENSION_PATTERNS, LIMIT_RES, METRIC_PATTERNS, _value_tokens, period_spans, token_pattern,
+        DIMENSION_PATTERNS,
+        LIMIT_RES,
+        METRIC_PATTERNS,
+        _value_tokens,
+        period_spans,
+        token_pattern,
     )
-    from app.domain.ai.column_roles import column_stems, tokens as col_tokens
 
     q = parsed["q"]
     spans: list[tuple[int, int]] = []
@@ -480,7 +486,7 @@ def _residual_words(parsed: dict[str, Any], roles: dict[str, str], values: dict[
 
 
 def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], values: dict[str, list[str]],
-                  data_start: Optional[date], data_end: Optional[date]) -> list[str]:
+                  data_start: date | None, data_end: date | None) -> list[str]:
     """Что в вопросе осталось непонятым или непринятым расчётом. Пустой список — план отвечает на вопрос."""
     from app.domain.ai.question_parser import unparsed_period_words
 

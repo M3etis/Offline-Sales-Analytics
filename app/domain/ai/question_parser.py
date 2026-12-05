@@ -467,7 +467,7 @@ def _parse_periods(q: str, data_start: date, data_end: date) -> tuple[list[tuple
         found.append((pos, p))
         spans.append(span)
 
-    def month_year(stem: str, year: Optional[str]) -> tuple[int, int]:
+    def month_year(stem: str, year: str | None) -> tuple[int, int]:
         month = _month_num(stem)
         return month, int(year) if year else _latest_year(month, data_end)
 

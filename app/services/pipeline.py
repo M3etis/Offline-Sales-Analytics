@@ -564,7 +564,7 @@ def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def _val(key: str, v, currency: str, values: Optional[list] = None) -> str:
+def _val(key: str, v, currency: str, values: list | None = None) -> str:
     text = format_value(v, kind_of(key, values if values is not None else [v]))
     return f"{text} {currency}" if currency and key in _MONEY_KEYS and _is_num(v) else text
 
@@ -577,12 +577,12 @@ def _when(plan: router_mod.Plan, data_range: tuple) -> str:
     return f"за всё время ({start:%d.%m.%Y}–{end:%d.%m.%Y})" if start and end else "за всё время"
 
 
-def _filters_text(filters: Optional[dict]) -> str:
+def _filters_text(filters: dict | None) -> str:
     vals = [", ".join(map(str, v)) for v in (filters or {}).values() if v]
     return f" ({'; '.join(vals)})" if vals else ""
 
 
-def _totals_text(plan, rows, currency, data_range) -> Optional[str]:
+def _totals_text(plan, rows, currency, data_range) -> str | None:
     if len(rows) != 1:
         return None
     r = rows[0]
@@ -597,7 +597,7 @@ def _totals_text(plan, rows, currency, data_range) -> Optional[str]:
     return f"Показатели {where}:\n" + "\n".join(lines)
 
 
-def _breakdown_text(question, plan, rows, value_key, note, currency, data_range) -> Optional[str]:
+def _breakdown_text(question, plan, rows, value_key, note, currency, data_range) -> str | None:
     labels = [k for k, v in rows[0].items() if isinstance(v, str)]
     if len(labels) != 1 or not value_key:
         return None  # два измерения — пусть пересказывает модель
@@ -639,7 +639,7 @@ def _breakdown_text(question, plan, rows, value_key, note, currency, data_range)
     return "\n\n".join(parts)
 
 
-def _compare_text(plan, rows, note, currency) -> Optional[str]:
+def _compare_text(plan, rows, note, currency) -> str | None:
     if len(rows) != 2 or not all("period" in r for r in rows):
         return None
     a, b = rows
@@ -664,7 +664,7 @@ def _compare_text(plan, rows, note, currency) -> Optional[str]:
     return text
 
 
-def _customers_text(question, plan, rows, note, currency, data_range) -> Optional[str]:
+def _customers_text(question, plan, rows, note, currency, data_range) -> str | None:
     if len(rows) != 1:
         return None
     r = rows[0]
@@ -682,8 +682,8 @@ def _customers_text(question, plan, rows, note, currency, data_range) -> Optiona
     return "\n\n".join(p for p in (lead, f"Всего клиентов {_when(plan, data_range)}: {n}.\n" + "\n".join(rest), defs) if p)
 
 
-def plan_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_key: Optional[str], note: str,
-                currency: str, data_range: tuple = (None, None)) -> Optional[str]:
+def plan_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_key: str | None, note: str,
+                currency: str, data_range: tuple = (None, None)) -> str | None:
     """Текст ответа без модели для однозначного расчёта или None — тогда текст пишет модель."""
     if plan.kind not in _TEMPLATE_KINDS or plan.extended or _OPEN_QUESTION_RE.search(question.lower()):
         return None
@@ -702,7 +702,7 @@ def plan_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_ke
     return None
 
 
-def ready_answer(prep: "Prepared", extended: bool = False) -> Optional[str]:
+def ready_answer(prep: Prepared, extended: bool = False) -> str | None:
     """Ответ без генерации: готовый (уточнение, ошибка, одно число) или шаблон однозначного расчёта.
 
     В режиме «подробно» шаблон не используется — развёрнутый текст пишет модель.
@@ -1092,7 +1092,7 @@ async def prepare(question: str, contextual_question: str, db_conn, dataset_id: 
     if make_template:
         try:
             template = make_template(answer_currency(prep, db_conn))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — любой сбой шаблона: текст напишет модель
             logger.warning(f"Template answer failed, model will write the text: {e}")
             template = None
         if template:

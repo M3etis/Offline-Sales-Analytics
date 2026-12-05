@@ -8,7 +8,11 @@ import logging
 import unittest
 from datetime import date
 
-from app.domain.ai.question_parser import parse_periods, unparsed_period_words, unresolved_words
+from app.domain.ai.question_parser import (
+    parse_periods,
+    unparsed_period_words,
+    unresolved_words,
+)
 from app.services import pipeline
 from tests.test_review_fixes import FakeLLM, _base_conn
 from tests.test_router_coverage import C1_END, C1_START, END, START, plan, plan_1c
