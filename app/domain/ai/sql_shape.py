@@ -375,16 +375,33 @@ def merged_values(sql: str) -> list[tuple[str, list]]:
     for c in f.conditions:
         if c.op != "IN" or len(set(map(str, c.values))) < 2:
             continue
-        split = False
-        for node in chain:  # от внешнего узла: колонка видна там, где её выбирают или группируют
-            if _mentions(node, c.column):
-                split = True
-                break
-            if not _has_star(node):
-                break
-        if not split:
+        if not _in_result(chain, c.column):
             out.append((c.column, c.values))
     return out
+
+
+def _in_result(chain: list[dict], column: str) -> bool:
+    """Видна ли колонка в результате: от внешнего узла — там, где её выбирают или группируют."""
+    for node in chain:
+        if _mentions(node, column):
+            return True
+        if not _has_star(node):
+            break
+    return False
+
+
+def pooled_groups(sql: str, groups: dict[str, list]) -> list[tuple[str, list]]:
+    """Колонки, группы значений которых вопрос сравнивает, а в результате колонки нет.
+
+    «Сравни … в Алматы и Астане», город — часть названия торговой точки: запрос с
+    «LIKE '%Алматы%' OR … LIKE '%Астана%'» и разрезом только по категории складывает города вместе,
+    а merged_values такое условие не читает. groups — {колонка: названия групп из вопроса}.
+    """
+    root = _root(sql)
+    chain = _chain(root) if root else None
+    if not chain:
+        return []
+    return [(col, list(names)) for col, names in groups.items() if len(names) >= 2 and not _in_result(chain, col)]
 
 
 def _strings(node: Any, out: list[str]) -> None:

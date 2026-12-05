@@ -14,6 +14,9 @@ from typing import Any, Optional
 from app.domain.ai.question_parser import (
     COMPARISON_RE,
     COUNT_KEYS,
+    DIMENSION_PATTERNS,
+    EXCLUDED_RE,
+    STATUS_FILTER_RE,
     detect_ascending,
     detect_dimensions,
     detect_filters,
@@ -81,6 +84,66 @@ _COUNT_DIM_MAP = {"клиент": "customer", "покупател": "customer", 
 _DIM_LABELS = {"category": "категория", "region": "регион / город", "manager": "менеджер", "channel": "канал продаж",
                "brand": "бренд", "warehouse": "склад / магазин", "status": "статус заказа", "customer": "клиент",
                "product": "товар", "weekday": "дата"}
+
+
+def _without_values(q: str, values: dict[str, list[str]]) -> str:
+    """Вопрос без слов, узнанных как значения колонок («канал» в «Онлайн-канал»)."""
+    for matched in detect_filters_detailed(q, values).values():
+        for v in matched:
+            for t in re.split(r"[^a-zа-яё0-9]+", str(v).lower()):
+                if len(t) >= 4:
+                    q = re.sub(r"(?<![a-zа-яё])" + re.escape(t[: max(4, len(t) - 2)]) + r"[a-zа-яё]*", " ", q)
+    return q
+
+
+def missing_dimensions(q: str, roles: dict[str, str], values: dict[str, list[str]], known: set[str] = frozenset()) -> list[str]:
+    """Разрезы, названные в вопросе, для которых в данных нет колонки."""
+    return [d for d in mentioned_dimensions(_without_values(q, values)) if d not in known and d not in roles]
+
+
+def absent_concepts(question: str, roles: dict[str, str], values: dict[str, list[str]]) -> list[str]:
+    """Чего вопрос просит, а в таблицах запроса нет: разрезы («менеджер») и отбор по статусу
+    («только завершённые заказы»). roles — роли колонок ВСЕХ таблиц, которые уходят в запрос.
+
+    Исключённое из расчёта («без учёта возвратов») не считается.
+    """
+    from app.domain.ai.column_roles import column_stems
+
+    q = EXCLUDED_RE.sub(" ", question.lower())
+    known = {"weekday"} if "date" in roles else set()
+    if "product" in roles or "sku" in roles:
+        known.add("product")
+    status = "status" not in roles and STATUS_FILTER_RE.search(_without_values(q, values))
+    # Колонка, названная своими словами («по каналу привлечения»), — разрез есть, хотя роли у неё нет:
+    # её слова упоминанием разреза не считаем
+    for col in column_mentions(q, list(values), skip=set(roles.values())):
+        for st in column_stems(col):
+            q = re.sub(r"(?<![a-zа-яё])" + re.escape(st) + r"[a-zа-яё]*", " ", q)
+    out = [_DIM_LABELS.get(d, d) for d in missing_dimensions(q, roles, values, known)]
+    if status:
+        out.append(_DIM_LABELS["status"])
+    return list(dict.fromkeys(out))
+
+
+def concept_patterns(concepts: list[str]) -> list[re.Pattern]:
+    """Как понятия (подписи из absent_concepts) называют в вопросе: «менеджер» → менеджер, сотрудник, продавец."""
+    dims = {d for d, label in _DIM_LABELS.items() if label in concepts}
+    return [pat for d, pat in DIMENSION_PATTERNS if d in dims]
+
+
+def named_after(columns: list[str], concepts: list[str]) -> list[str]:
+    """Колонки, названные одним из понятий (подписи из absent_concepts): «менеджер», «manager»."""
+    from app.domain.ai.column_roles import infer_roles
+
+    dims = {d for d, label in _DIM_LABELS.items() if label in concepts}
+    out = []
+    for col in columns:
+        # По одной: в общем списке роль получает лишь одна колонка
+        if dims & set(infer_roles([(col, "VARCHAR")])):
+            out.append(col)
+    return out
+
+
 _METRIC_LABELS_REQ = {"profit": "прибыль", "margin_pct": "прибыль (для маржинальности)", "quantity": "количество",
                       "avg_discount": "скидка"}
 
@@ -245,15 +308,8 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     # Вопрос про разрез или показатель, которого в данных нет («категории» при данных без категорий):
     # готовый расчёт ответил бы общим итогом — не на тот вопрос. Пусть разбирается SQL-путь
     # Слова, узнанные как значения («канал» в «Онлайн-канал»), — не упоминание разреза «канал продаж»
-    q_dims = q
-    for matched in detect_filters_detailed(q, values).values():
-        for v in matched:
-            for t in re.split(r"[^a-zа-яё0-9]+", str(v).lower()):
-                if len(t) >= 4:
-                    q_dims = re.sub(r"(?<![a-zа-яё])" + re.escape(t[: max(4, len(t) - 2)]) + r"[a-zа-яё]*", " ", q_dims)
     known_dims = set(dims) | ({"product"} if "product" in roles else set())
-    missing = [_DIM_LABELS.get(d, d) for d in mentioned_dimensions(q_dims) if d not in known_dims and d not in roles] \
-        if not extra_cols else []
+    missing = [_DIM_LABELS.get(d, d) for d in missing_dimensions(q, roles, values, known_dims)] if not extra_cols else []
     # Нужная колонка — только для главного показателя: «на какую сумму продано товаров» — вопрос о выручке
     if metric and METRIC_REQUIRES.get(metric) and METRIC_REQUIRES[metric] not in roles:
         missing.append(_METRIC_LABELS_REQ[metric])

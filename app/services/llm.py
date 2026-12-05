@@ -427,7 +427,7 @@ def _save_assistant_message(session_id: Optional[str], db_conn, result: dict[str
 #: покрытия вопроса и шаблонными ответами: старые ответы на наполовину понятые вопросы не отдаём.
 #: «-4»: топ в каждой группе, Парето, кварталы и окна месяцев считает код — прежние ответы из SQL неверны.
 #: «-5»: динамику показателя пишет код, «с наименьшим количеством» — штуки, «у возвратов» не уводит в SQL
-ANSWER_LOGIC_VERSION = "2026-12-sql-conditions-groups-5"
+ANSWER_LOGIC_VERSION = "2026-12-sql-conditions-groups-6"
 
 
 def load_context(db_conn, session_id: Optional[str], question: str) -> tuple[str, list[tuple]]:
