@@ -9,7 +9,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from app.services import pipeline
+from app.services import llm, pipeline
 from tests.test_review_fixes import FakeLLM, _base_conn
 
 logging.disable(logging.CRITICAL)
@@ -148,7 +148,7 @@ class ProcessQuestionTemplateTest(unittest.TestCase):
 
         async def go():
             with mock.patch.object(streaming.pipeline, "prepare", mock.AsyncMock(return_value=prep)), \
-                 mock.patch.object(streaming.ollama_client, "generate_stream", no_stream):
+                 mock.patch.object(llm.ollama_client, "generate_stream", no_stream):
                 return await streaming.process_question_streaming(
                     ws_send=ws_send, cancel_event=asyncio.Event(), clarification_queue=asyncio.Queue(),
                     question=f"Топ-5 менеджеров по выручке за октябрь {uuid.uuid4()}", db_conn=conn,
