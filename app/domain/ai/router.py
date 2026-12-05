@@ -50,7 +50,7 @@ class Plan:
 
 _ADDITIVE = {"revenue", "profit", "orders", "quantity"}
 _SHARE_RE = re.compile(r"дол[яиюе]\b|доля|процент|структур|распределени")
-_PRONOUN_RE = re.compile(r"\b(он|она|оно|они|его|её|ее|их|него|неё|нее|них|этот|эта|этого|этой|этих|там|тот|той)\b")
+_PRONOUN_RE = re.compile(r"\b(он|она|оно|они|его|её|ее|их|него|неё|нее|них|ним|ними|нему|этот|эта|этого|этой|этих|там|тот|той|тех)\b")
 _ELLIPTIC_RE = re.compile(r"^\s*(а|и|ну а|а что|а если|а как|а теперь)\b")
 # Короткое уточнение начинается с предлога: «по прибыли?», «за октябрь?», «в Алматы?».
 # «Общая выручка?» и «Средний чек?» — самостоятельные вопросы, хоть и короткие
@@ -59,18 +59,21 @@ _ELLIPTIC_START_RE = re.compile(r"^\s*(по|за|в|во|на|среди|у|из
 # и не «сколько продано товаров» (там спрашивают сумму и штуки, а не число различных значений)
 _COUNT_DIM_RE = re.compile(
     r"сколько\s+(?:(?:у\s+нас|всего|уникальн\w+|разн\w+|различн\w+|активн\w+|нов\w+)\s+)*"
-    r"(клиент|покупател|товар|продукт|позици|регион|город|менеджер|сотрудник|категори|бренд|канал|склад)"
+    r"(клиент|покупател|товар|продукт|позици|регион|город|менеджер|сотрудник|категори|бренд|канал|склад|магазин|"
+    r"торгов\w+\s+точ|sku|артикул|контрагент)"
 )
 #: Возвраты товара — но не «возвращаемость клиентов» и не «клиенты не возвращаются»
 RETURNS_RE = re.compile(r"возврат|возвращ[её]нн|(?<!не )возвраща(?:ют|ли|ет|ются|лись|ло)(?![а-яё])")
-_RETENTION_RE = re.compile(r"повторн|больше одного раза|более одного раза|несколько раз|лояльн|удержан|возвращаемост")
+_RETENTION_RE = re.compile(r"повторн|больше одного раза|более одного раза|несколько раз|лояльн|удержан|возвращаемост|"
+                           r"(?<![а-яё])(?:только|ровно|всего)\s+(?:один|1|одн\w*)\s+раз|(?<![а-яё])один\s+раз|разов\w+\s+(?:клиент|покуп)")
 _CHURN_RE = re.compile(r"перестал|отток|ушл\w*\s+клиент|ушедш|потерян|неактивн|давно не покуп|не возвраща")
 _PERIOD_WORDS_RE = re.compile(r"(?<![а-яё])(?:месяц|квартал|недел|год[ау]?(?![а-яё])|дн[ея]й|вчера|сегодня|20\d{2})")
 _TIMELINE_RE = re.compile(r"по месяц|помесячн|динамик|тренд|по недел|по дням|сезонн|в течение года")
 _COUNT_DIM_MAP = {"клиент": "customer", "покупател": "customer", "товар": "product", "продукт": "product",
                   "позици": "product", "регион": "region", "город": "region", "менеджер": "manager",
                   "сотрудник": "manager", "категори": "category", "бренд": "brand", "канал": "channel",
-                  "склад": "warehouse"}
+                  "склад": "warehouse", "магазин": "warehouse", "sku": "product", "артикул": "product",
+                  "контрагент": "customer"}
 
 
 _DIM_LABELS = {"category": "категория", "region": "регион / город", "manager": "менеджер", "channel": "канал продаж",
@@ -78,6 +81,16 @@ _DIM_LABELS = {"category": "категория", "region": "регион / го�
                "product": "товар", "weekday": "дата"}
 _METRIC_LABELS_REQ = {"profit": "прибыль", "margin_pct": "прибыль (для маржинальности)", "quantity": "количество",
                       "avg_discount": "скидка"}
+
+
+def _names_column(token: str, col: str, roles: dict[str, str]) -> bool:
+    """Слово вопроса называет саму колонку: «оплата» — «тип_оплаты», «категории» — роль category."""
+    from app.domain.ai.column_roles import column_stems
+    from app.domain.ai.question_parser import DIMENSION_PATTERNS
+
+    if any(roles.get(d) == col and pat.search(token) for d, pat in DIMENSION_PATTERNS):
+        return True
+    return any(token.startswith(st) for st in column_stems(col))
 
 
 def _is_elliptic(q: str) -> bool:
@@ -122,7 +135,22 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
           data_start: Optional[date], data_end: Optional[date],
           prev_question: Optional[str] = None,
           extra_filters: Optional[dict[str, list[str]]] = None) -> Optional[Plan]:
-    """extra_filters — значения, найденные в данных за пределами списка values (колонки с сотнями значений)."""
+    """extra_filters — значения, найденные в данных за пределами списка values (колонки с сотнями значений).
+
+    План отдаётся, только если расчёт понял вопрос целиком (coverage_gaps): иначе None — SQL-путь.
+    """
+    parsed: dict[str, Any] = {}
+    plan = _route(question, roles, values, data_start, data_end, prev_question, extra_filters, parsed)
+    if plan is None or plan.kind == "missing" or not parsed:
+        return plan
+    gaps = coverage_gaps(plan, parsed, roles, values, data_start, data_end)
+    return None if gaps else plan
+
+
+def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
+           data_start: date | None, data_end: date | None,
+           prev_question: str | None, extra_filters: dict[str, list[str]] | None,
+           parsed: dict[str, Any]) -> Plan | None:
     q = question.lower()
     # «этот месяц / этот год» — период, а не ссылка на прошлый ответ
     if _PRONOUN_RE.search(re.sub(r"(?<![а-яё])(?:эт\w+|текущ\w*)\s+(?:месяц|год|квартал|недел)\w*", " ", q)):
@@ -160,7 +188,8 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     # Колонка с ролью, названная своими словами («по торговым точкам» → торговая_точка) — тоже разрез
     for col in column_mentions(q, [c for c in values if c in role_cols]):
         role = next(r for r, c in roles.items() if c == col)
-        if role not in dims:
+        # «номер_заказа», названный словом «заказов», — это показатель «число заказов», а не разрез
+        if role not in dims and role in _DIM_LABELS:
             dims.append(role)
 
     # Вопрос про разрез или показатель, которого в данных нет («категории» при данных без категорий):
@@ -199,6 +228,11 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     dim_cols = {roles.get(d, d) for d in dims} | set(extra_cols)
     # «Продажи по типам оплаты»: «оплат» есть и в имени колонки, и в значении «Онлайн-оплата» —
     # колонка-разрез не может быть ещё и фильтром, если значения не перечислены явно
+    # Значение выбрасывается как фильтр законно, только если оно узнано по слову, которое называет колонку
+    # («по типам оплаты» и значение «Онлайн-оплата»). «В категории Часы» — значение названо своим словом
+    detailed = detect_filters_detailed(q, values)
+    dropped_filters = [c for c in filters if c in dim_cols and c not in multi and c in detailed and
+                       not all(_names_column(t, c, roles) for t in detailed[c].values())]
     filters = {c: v for c, v in filters.items() if c not in dim_cols or c in multi}
     # Перечисление, узнанное по части значения («Алматы» в «Флагман Алматы, ТРЦ …»), группируем по словам
     groups = {}
@@ -211,6 +245,9 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
         [c for c in extra_cols if c not in multi]
     period = periods[0] if len(periods) == 1 else None
     fl = filters or None
+    parsed.update(q=q, periods=periods, dims=dims, group_dims=group_dims, groups=groups, filters=filters,
+                  metric=metric, metrics_all=metrics_all, limit=limit, ascending=asc, extra_cols=extra_cols,
+                  extra_filters=extra_filters or {}, dropped_filters=dropped_filters)
 
     def bd(intent: str = "top", chart: Optional[str] = None) -> Plan:
         m = metric or "revenue"
@@ -293,7 +330,11 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     # ── Подсчёт уникальных: «сколько клиентов», «сколько товаров» ───────────
     m = _COUNT_DIM_RE.search(q)
     if m:
-        dim = _COUNT_DIM_MAP[m.group(1)]
+        dim = _COUNT_DIM_MAP.get(m.group(1), "warehouse")  # «торговых точек»
+        if dim == "product" and "quantity" in roles and re.search(r"продан|продал", q):
+            # «Сколько всего товаров продано» — штуки, а не число различных товаров
+            return Plan("totals", "kpi", {"period": period, "filters": filters or None}, None, None,
+                        show_metrics=["quantity"])
         if dim in roles:
             return Plan("totals", "kpi", {"period": period, "filters": filters or None, "count_dims": [dim]}, None, None,
                         show_metrics=[COUNT_KEYS.get(dim, dim)])
@@ -308,8 +349,212 @@ def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
         return Plan("compare", "comparison", {"periods": ps, "filters": filters or None}, "bar", metric or "revenue")
     if EXTREME_RE.search(q):
         return None  # «какая максимальная скидка», «самый крупный заказ» — не сумма и не среднее
-    if metric or period or filters or re.search(r"сколько|общ\w+|итог|всего|ключев|kpi|кпи|показател", q):
+    # Только период или фильтр («Алматы за октябрь») — не повод отдавать итоги: что считать, не сказано
+    if metric or re.search(r"сколько|общ\w+|итог|всего|ключев|kpi|кпи|показател", q):
         broad = re.search(r"ключев|kpi|кпи|показател|итог", q)
         return Plan("totals", "kpi", {"period": period, "filters": filters or None}, None, None,
                     show_metrics=[] if broad else metrics_all)
     return None
+
+
+# ── Страж покрытия вопроса ──────────────────────────────────────────────────────
+# Роутер узнаёт знакомые слова и не видит остальных: «медианная сумма заказа» получала итоги,
+# «наценка по брендам» — выручку по брендам. План отдаётся, только если вопрос понят целиком.
+
+#: Слова, меняющие смысл вопроса → расчёты, которые этот смысл обслуживают (пусто — ни один)
+_MEANING_WORDS: list[tuple[re.Pattern, frozenset[str]]] = [
+    (re.compile(r"медиан|квантил|перцентил|разброс|дисперси|отклонени"), frozenset()),
+    (re.compile(r"накопит|нарастающ|скользящ"), frozenset()),
+    (re.compile(r"(?<![а-яё])нов(?:ый|ая|ое|ые|ых|ым|ыми|ого|ому|ую|ичк\w*)(?![а-яё])"), frozenset()),
+    (re.compile(r"вместе|совместн|в\s+одном\s+(?:чеке|заказе)"), frozenset()),
+    (re.compile(r"нетто|брутто|ндс"), frozenset()),
+    # Удельные показатели: «в день», «на магазин», «на одного клиента»
+    (re.compile(r"(?<![а-яё])(?:в|на)\s+(?:один\s+|одну\s+)?(?:день|сутки|недел[юя]|месяц|год)(?![а-яё])"),
+     frozenset({"forecast"})),
+    (re.compile(r"(?<![а-яё])на\s+(?:одн\w+\s+|каждо\w+\s+)?(?:магазин|точку|клиента|покупателя|менеджера|сотрудника|"
+                r"продавца|человека|заказ|чек|единицу|позицию|товар|sku)(?![а-яё])|на\s+душу"), frozenset()),
+    (re.compile(r"год\s+к\s+году|г/г|(?<![a-z])(?:yoy|lfl)(?![a-z])|аналогичн\w*\s+период|прошлогодн"), frozenset()),
+    (re.compile(r"(?<![а-яё])план(?:а|у|ом|е|ы|ов|ов\w+)?(?![а-яё])|выполн\w+"), frozenset()),
+    # «Почему» — разложение причин; текст по готовым просадкам пишет модель
+    (re.compile(r"почему|из-за чего|с чем связ|причин"), frozenset({"weak_spots", "change_by_dimension"})),
+    (re.compile(r"что такое|что значит|что означает|как\s+(?:счита|рассчит|вычисл|определя)|определени|формул"),
+     frozenset()),
+    (re.compile(r"(?<![а-яё])не\s+(?:прода|покупа|заказ|было|был|были|име|приноси|двига)"),
+     frozenset({"churned_customers", "customers_overview"})),
+    (re.compile(r"(?<![а-яё])(?:только|ровно|всего)\s+(?:один|1|одн\w*)\s+раз|(?<![а-яё])один\s+раз|разов\w+"),
+     frozenset({"customers_overview"})),
+    (re.compile(r"(?:аномал\w*|необычн\w*)\s+(?:успешн|высок|хорош|больш|рост)|всплеск|рекорд"), frozenset()),
+    (re.compile(r"когорт|(?<![a-z])(?:xyz|rfm|ltv|cltv)(?![a-z])|корзин|частот\w*|интервал"), frozenset()),
+    # Будущее — это прогноз, а не факт за прошлый такой же месяц
+    (re.compile(r"продадим|заработаем|(?<![а-яё])будет|будут|ожида"), frozenset({"forecast"})),
+    # Выборка строк, а не итог: «покажи все заказы», «список товаров»
+    (re.compile(r"(?<![а-яё])(?:покажи|выведи|перечисли|выгрузи)\s+(?:все|всех|список)|список|перечень|построчн|"
+                r"детализ|(?<![а-яё])строк"), frozenset()),
+    # Исключения: «без Алматы», «кроме возвратов» — отрицательного фильтра у расчётов нет
+    (re.compile(r"(?<![а-яё])без\s+(?!учет|учёт)|кроме|исключ|за\s+вычетом"), frozenset()),
+]
+
+#: Какие разобранные слоты принимает расчёт. Слот, который расчёт не принимает, потерялся бы
+_ACCEPTS: dict[str, frozenset[str]] = {
+    "totals": frozenset({"period", "filters", "metric", "dims"}),
+    "breakdown": frozenset({"period", "filters", "metric", "dims", "limit"}),
+    "compare": frozenset({"periods", "filters", "metric"}),
+    "timeline": frozenset({"period", "filters"}),
+    "forecast": frozenset(),
+    "abc": frozenset({"period", "filters", "dims"}),
+    "churned_customers": frozenset({"filters", "dims"}),
+    "customers_overview": frozenset({"period", "filters", "dims"}),
+    "returns_overview": frozenset({"period", "filters", "dims", "metric", "limit"}),
+    "discount_effect": frozenset({"period", "filters", "metric"}),
+    "loss_items": frozenset({"period", "filters", "dims", "metric"}),
+    "summary_pack": frozenset({"metric"}),
+    "change_by_dimension": frozenset({"dims", "filters", "metric"}),
+    "weak_spots": frozenset({"metric"}),
+}
+#: Расчёты, где показатель задан самим расчётом: «прибыль» в вопросе меняла бы ответ, а не уточняла его
+_REVENUE_ONLY = {"timeline", "abc", "forecast"}
+#: Общие расчёты: для них проверяется и остаток слов вопроса
+_GENERIC = {"totals", "breakdown", "compare", "timeline"}
+
+_SUPERLATIVE_RE = re.compile(r"сам\w+|больше\s+(?:всего|всех)|меньше\s+(?:всего|всех)|лучш|худш|наибол|наимен|лидер|"
+                             r"аутсайдер|максимальн|минимальн")
+#: Шаг, которого у динамики нет: «по кварталам», «по годам», «по часам»
+_STEP_UNSUPPORTED_RE = re.compile(r"по\s+(?:квартал|год|полугод|час|сезон)\w*|квартал\w*\s+к\s+квартал|"
+                                  r"(?<![а-яё])(?:ежеквартальн|ежегодн|почасов)\w*")
+
+#: Слова без своего смысла для расчёта: служебные, вопросительные, просьбы, оценки
+_FILLER_RE = re.compile(
+    r"(?:а|и|в|во|на|по|за|с|со|от|до|из|у|к|ко|о|об|обо|для|при|про|над|под|через|между|среди|или|либо|ли|же|бы|ну|да|"
+    r"что|как|какой|какая|какое|какие|какую|каким|каких|каков\w*|кто|кого|кому|где|когда|сколько|насколько|чему|чем|"
+    r"это|этот|эта|эти|этом|этой|этих|весь|вся|все|всё|всего|всех|всем|был|была|было|были|есть|быть|"
+    r"мы|нас|нам|наш\w*|мне|меня|я|вы|вас|вам|ваш\w*|у нас|"
+    r"покажи\w*|показать|дай|дайте|выведи\w*|посчитай\w*|подсчитай\w*|рассчитай\w*|найди\w*|скажи\w*|подскажи\w*|"
+    r"назови\w*|сделай\w*|построй\w*|составь\w*|оцени\w*|нужн\w*|хочу|хотим|узнать|интересу\w*|пожалуйста|"
+    r"общ\w*|итог\w*|суммарн\w*|целом|сумм\w*|величин\w*|размер\w*|объ[её]м\w*|уровень|уровне|значени\w*|показател\w*|"
+    r"цифр\w*|результат\w*|данн\w*|отч[её]т\w*|информаци\w*|статистик\w*|анализ\w*|аналитик\w*|эффективност\w*|"
+    r"ключев\w*|kpi|кпи|основн\w*|средн\w*|"
+    r"кажд\w*|прошл\w*|предыдущ\w*|разрез\w*|разбивк\w*|разбей|разбить|группам|групп|рейтинг\w*|топ|лучш\w*|худш\w*|сам\w*|больше|меньше|наибол\w*|"
+    r"наимен\w*|лидер\w*|лидиру\w*|аутсайдер\w*|отста\w*|ведущ\w*|высок\w*|низк\w*|крупн\w*|мелк\w*|хорош\w*|плох\w*|"
+    r"при?нос\w*|принес\w*|принёс\w*|да[её]т|дают|дал[аио]?|давал\w*|обеспечи\w*|генерир\w*|приходит\w*|"
+    r"прода[её]т\w*|продаю\w*|продавал\w*|продан\w*|купил\w*|покупа\w*|заказыва\w*|заработ\w*|"
+    r"сравни\w*|сравнен\w*|против|относительно|изменил\w*|изменени\w*|изменял\w*|менял\w*|динамик\w*|тренд\w*|"
+    r"рост\w*|прирост\w*|вырос\w*|упал\w*|выросл\w*|"
+    r"компани\w*|бизнес\w*|сеть|сети|магазин\w*|таблиц\w*|"
+    r"абсолютн\w*|процентах|деньгах|тенге|рубл\w*|доллар\w*|валют\w*|"
+    r"уникальн\w*|различн\w*|разн\w*|активн\w*|количеств\w*|числ[оау]|"
+    r"попада\w*|вход\w*|вошл\w*|просто|прямо|только|ещ[её]|тоже|также|теперь|сейчас|вообще|примерно|точно|именно|конкретно|"
+    r"раз|раза|г|гг|шт)")
+_WORD_RE = re.compile(r"[a-zа-яё0-9]+")
+
+
+def _mark(spans: list[tuple[int, int]], rx: re.Pattern | str, q: str) -> None:
+    rx = re.compile(rx) if isinstance(rx, str) else rx
+    spans.extend(m.span() for m in rx.finditer(q) if m.end() > m.start())
+
+
+def _residual_words(parsed: dict[str, Any], roles: dict[str, str], values: dict[str, list[str]],
+                    data_start: date | None, data_end: date | None) -> list[str]:
+    """Слова вопроса, которые не съел ни один слот и которые не служебные."""
+    from app.domain.ai.column_roles import column_stems
+    from app.domain.ai.column_roles import tokens as col_tokens
+    from app.domain.ai.question_parser import (
+        DIMENSION_PATTERNS,
+        LIMIT_RES,
+        METRIC_PATTERNS,
+        _value_tokens,
+        period_spans,
+        token_pattern,
+    )
+
+    q = parsed["q"]
+    spans: list[tuple[int, int]] = []
+    if data_start and data_end:
+        spans += period_spans(q, data_start, data_end)
+    for _, pat in METRIC_PATTERNS + DIMENSION_PATTERNS:
+        _mark(spans, pat, q)
+    for rx in LIMIT_RES:
+        _mark(spans, rx, q)
+    for rx in (COMPARISON_RE, _TIMELINE_RE, _SHARE_RE, _COUNT_DIM_RE, _ELLIPTIC_RE,
+               r"месяц\w*\s+к\s+месяц\w*|м/м|(?<![a-z])mom(?![a-z])", r"антирейтинг|аутсайдер",
+               r"дн\w*\s+недел\w*|день\s+недел\w*", r"отмен[её]нн\w*|отмен\w*", r"распределени\w*"):
+        _mark(spans, rx, q)
+    tokens = {t for vals in detect_filters_detailed(q, values).values() for t in vals.values()}
+    for vals in parsed.get("extra_filters", {}).values():
+        tokens.update(t for v in vals for t in _value_tokens(str(v)))
+    for t in tokens:
+        _mark(spans, token_pattern(t), q)
+    cols = set(parsed.get("extra_cols") or []) | {c for c in roles.values() if c in values or c in q}
+    for col in cols:
+        # Слова имени колонки целиком («тип» в «тип_оплаты») — column_stems короткие слова отбрасывает
+        stems = column_stems(col) + [t[: max(3, len(t) - 2)] for t in col_tokens(col) if len(t) >= 3]
+        for st in stems:
+            _mark(spans, r"(?<![a-zа-яё])" + re.escape(st), q)
+
+    out = []
+    for m in _WORD_RE.finditer(q):
+        w = m.group(0)
+        if any(s < m.end() and m.start() < e for s, e in spans):
+            continue
+        if _FILLER_RE.fullmatch(w) or (len(w) <= 2 and not w.isdigit()):
+            continue
+        out.append(w)
+    return out
+
+
+def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], values: dict[str, list[str]],
+                  data_start: date | None, data_end: date | None) -> list[str]:
+    """Что в вопросе осталось непонятым или непринятым расчётом. Пустой список — план отвечает на вопрос."""
+    from app.domain.ai.question_parser import unparsed_period_words
+
+    q = parsed["q"]
+    kind = plan.kind
+    gaps: list[str] = []
+    for rx, served in _MEANING_WORDS:
+        m = rx.search(q)
+        if m and kind not in served:
+            gaps.append(m.group(0))
+    if data_start and data_end:
+        words = unparsed_period_words(q, data_start, data_end)
+        if kind == "forecast":
+            words = [w for w in words if not re.search(r"месяц", w)]  # «на следующий месяц» — горизонт прогноза
+        gaps += words
+
+    accepts = _ACCEPTS.get(kind, frozenset())
+    periods = parsed["periods"]
+    if periods:
+        if kind == "compare":
+            pass
+        elif "period" not in accepts:
+            # «Какие категории падают в последнем квартале» — шаг расчёта, а не потерянный период
+            if not (kind == "change_by_dimension" and len(periods) == 1 and re.search(r"последн\w*\s+(?:квартал|месяц)", q)):
+                gaps.append("период")
+        elif len(periods) > 1:
+            gaps.append("два периода")
+    if parsed["filters"] and "filters" not in accepts:
+        gaps.append("фильтр")
+    if parsed["dropped_filters"]:
+        gaps.append("значение как фильтр")  # «Сколько товаров в категории Часы» — без фильтра считался весь ассортимент
+    metric = parsed["metric"]
+    if metric and metric != "revenue" and ("metric" not in accepts or kind in _REVENUE_ONLY):
+        gaps.append(f"показатель {metric}")
+    if parsed["limit"] and "limit" not in accepts:
+        gaps.append("лимит")
+    group_dims = parsed["group_dims"]
+    if kind == "breakdown" and len(group_dims) > (1 if parsed["groups"] else 2):
+        gaps.append("третий разрез")
+    if kind in ("compare", "timeline", "forecast", "summary_pack", "weak_spots", "discount_effect") and \
+            (group_dims or parsed["groups"]):
+        gaps.append("разрез")
+    if re.search(r"(?<![а-яё])кажд", q) and (parsed["limit"] or _SUPERLATIVE_RE.search(q)):
+        gaps.append("в каждой группе")  # «Топ-3 товара в каждой категории» — лидеры внутри групп, а не общий топ
+    if kind in ("totals", "compare") and _SUPERLATIVE_RE.search(q) and not EXTREME_RE.search(q):
+        gaps.append("лидер без разреза")  # «Кто продал больше всех» — не общий итог
+    if kind == "totals" and _SHARE_RE.search(q):
+        gaps.append("доля")  # «Какую долю занимает Алматы» — итог по фильтру без доли
+    if kind != "change_by_dimension" and _STEP_UNSUPPORTED_RE.search(q):
+        gaps.append("шаг")
+    if kind == "weak_spots" and re.search(r"успешн|рост|всплеск|выше", q):
+        gaps.append("рост")  # слабые места ищут просадки, а спросили про всплески
+    if kind in _GENERIC:
+        gaps += _residual_words(parsed, roles, values, data_start, data_end)
+    return gaps

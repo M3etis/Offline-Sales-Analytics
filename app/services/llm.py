@@ -40,6 +40,11 @@ from app.services.currency import currency_changed_at, get_local_currency
 
 logger = logging.getLogger(__name__)
 
+#: Размер контекста и время жизни модели — одинаковые для всех вызовов, прогрев включительно:
+#: Ollama перезагружает модель при смене num_ctx (3–4 с) и сбрасывает кеш промпта
+NUM_CTX = 8192
+KEEP_ALIVE = "30m"
+
 
 def recent_history_rows(db_conn, session_id: str, limit: int = 10) -> list[tuple]:
     """Последние сообщения сессии в хронологическом порядке.
@@ -184,9 +189,9 @@ class OllamaClient(SqlGenerationMixin):
                         "temperature": 0.0,
                         "top_p": 0.9,
                         "num_predict": num_predict,
-                        "num_ctx": 8192,
+                        "num_ctx": NUM_CTX,
                     },
-                    "keep_alive": "30m",
+                    "keep_alive": KEEP_ALIVE,
                 }
             )
             response.raise_for_status()
@@ -227,9 +232,9 @@ class OllamaClient(SqlGenerationMixin):
                         "temperature": 0.1,
                         "top_p": 0.9,
                         "num_predict": num_predict,
-                        "num_ctx": 8192,
+                        "num_ctx": NUM_CTX,
                     },
-                    "keep_alive": "30m",
+                    "keep_alive": KEEP_ALIVE,
                 },
             ) as response:
                 response.raise_for_status()
@@ -264,8 +269,8 @@ class OllamaClient(SqlGenerationMixin):
                     "model": self._get_active_model(),
                     "prompt": "Hi",
                     "stream": False,
-                    "options": {"num_predict": 1, "num_ctx": 4096},
-                    "keep_alive": "30m",
+                    "options": {"num_predict": 1, "num_ctx": NUM_CTX},
+                    "keep_alive": KEEP_ALIVE,
                 },
                 timeout=15.0,
             )
@@ -315,7 +320,15 @@ def _get_few_shot_examples(db_conn, dataset_id: Optional[str], intent: str, limi
 
         examples = []
         for row in rows:
+            # Вопрос лежит в data_summary: раньше пример подписывался началом ответа ассистента
+            try:
+                question = (json.loads(row[2] or "{}") or {}).get("question")
+            except (TypeError, ValueError):
+                question = None
+            if not question:
+                continue
             examples.append({
+                "question": question,
                 "answer": row[0],
                 "sql": row[1],
                 "intent": intent,
@@ -410,8 +423,9 @@ def _save_assistant_message(session_id: Optional[str], db_conn, result: dict[str
 
 # ── Общие для HTTP и WebSocket: контекст диалога, кеш ответов, текст ошибки ────────────────────
 
-#: Версия логики ответов: ответы, сохранённые прежней версией (до готовых расчётов), из кеша не выдаются
-ANSWER_LOGIC_VERSION = "2026-11-pipeline-2"
+#: Версия логики ответов: ответы, сохранённые прежней версией, из кеша не выдаются. Поднята со стражем
+#: покрытия вопроса и шаблонными ответами: старые ответы на наполовину понятые вопросы не отдаём
+ANSWER_LOGIC_VERSION = "2026-12-coverage-guard-1"
 
 
 def load_context(db_conn, session_id: Optional[str], question: str) -> tuple[str, list[tuple]]:
@@ -578,8 +592,9 @@ async def process_question(question: str, db_conn, extended: bool = False, sessi
         if prep.chart_value_key:
             result["chart_value_key"] = prep.chart_value_key
 
-        if prep.answer is not None:
-            result["answer"] = prep.answer
+        ready = pipeline.ready_answer(prep, extended)
+        if ready is not None:
+            result["answer"] = ready
             if prep.error:
                 result["error"] = prep.error
         elif result["data"]:
