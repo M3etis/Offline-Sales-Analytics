@@ -194,7 +194,7 @@ textarea {
   min-height: var(--control-md);
   padding: 5px 10px;
   background: var(--surface-raised);
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: inherit;
@@ -265,7 +265,7 @@ input[type="checkbox"] {
   display: inline-grid;
   place-content: center;
   background: var(--surface-raised);
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-xs);
   cursor: pointer;
   transition:

@@ -49,7 +49,7 @@
     .doc-nav__head { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; font-weight: 600; }
     .doc-nav__sub { display: block; font-weight: 400; font-size: var(--text-12); color: var(--text-muted); }
     .doc-nav__search { padding: 0 12px 8px; }
-    .doc-nav__search input { width: 100%; height: 32px; padding: 0 10px; border-radius: var(--radius-md); border: 1px solid var(--hairline-strong); background: var(--surface-raised); color: var(--text-primary); font: inherit; font-size: var(--text-13); }
+    .doc-nav__search input { width: 100%; height: 32px; padding: 0 10px; border-radius: var(--radius-md); border: 1px solid var(--border-control); background: var(--surface-raised); color: var(--text-primary); font: inherit; font-size: var(--text-13); }
     .doc-nav__search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     .doc-nav__list { list-style: none; padding: 4px 12px 16px; flex: 1; min-height: 0; overflow-y: auto; }
     .doc-nav__group { margin-top: 16px; padding: 0 8px 6px; font-size: var(--text-12); color: var(--text-muted); }
@@ -161,7 +161,7 @@
     .ui-icon-btn--outline { border-color: var(--hairline); background: var(--surface-raised); }
     .ui-icon-btn--danger:hover, .ui-icon-btn--danger:focus-visible { background: var(--negative-soft); color: var(--negative); }
 
-    .ui-input, .ui-select { min-height: var(--control-md); padding: 6px 10px; background: var(--surface-raised); border: 1px solid var(--hairline-strong); border-radius: var(--radius-md); color: var(--text-primary); font: inherit; font-size: var(--text-14); width: 100%; transition: border-color var(--dur-fast) var(--ease); appearance: none; }
+    .ui-input, .ui-select { min-height: var(--control-md); padding: 6px 10px; background: var(--surface-raised); border: 1px solid var(--border-control); border-radius: var(--radius-md); color: var(--text-primary); font: inherit; font-size: var(--text-14); width: 100%; transition: border-color var(--dur-fast) var(--ease); appearance: none; }
     .ui-input:hover, .ui-select:hover { border-color: var(--text-muted); }
     .ui-input:focus, .ui-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     .ui-input::placeholder { color: var(--text-muted); }
@@ -180,14 +180,14 @@
     .ui-segmented__item { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: var(--radius-sm); color: var(--text-secondary); font-size: var(--text-13); font-weight: 500; transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
     .ui-segmented__item svg { width: 14px; height: 14px; }
     .ui-segmented__item:hover { color: var(--text-primary); }
-    .ui-segmented__item.is-selected { background: var(--surface-card); color: var(--text-primary); box-shadow: 0 0 0 1px var(--hairline-strong); }
+    .ui-segmented__item.is-selected { background: var(--surface-card); color: var(--text-primary); box-shadow: 0 0 0 1px var(--border-control); }
     .ui-chip { display: inline-flex; align-items: center; gap: 6px; height: var(--control-sm); padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--hairline); color: var(--text-muted); font-size: var(--text-13); transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease); }
     .ui-chip svg { width: 14px; height: 14px; }
     .ui-chip:hover { color: var(--text-primary); border-color: var(--hairline-strong); }
-    .ui-chip.is-on { color: var(--text-primary); background: var(--surface-active); border-color: var(--hairline-strong); }
+    .ui-chip.is-on { color: var(--text-primary); background: var(--surface-active); border-color: var(--border-control); }
     .ui-chip.is-on svg { color: var(--accent-text); }
     .ui-checkbox { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-    .ui-checkbox input { appearance: none; width: 16px; height: 16px; display: inline-grid; place-content: center; background: var(--surface-raised); border: 1px solid var(--hairline-strong); border-radius: var(--radius-xs); cursor: pointer; }
+    .ui-checkbox input { appearance: none; width: 16px; height: 16px; display: inline-grid; place-content: center; background: var(--surface-raised); border: 1px solid var(--border-control); border-radius: var(--radius-xs); cursor: pointer; }
     .ui-checkbox input::before { content: ""; width: 10px; height: 10px; transform: scale(0); transition: transform var(--dur-fast) var(--ease); background: var(--on-accent); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
     .ui-checkbox input:checked { background: var(--accent); border-color: var(--accent); }
     .ui-checkbox input:checked::before { transform: scale(1); }
@@ -499,21 +499,21 @@
                 <div class="ramp__row" style="background:#141415;color:#a1a1a6"><span>Вторичный текст</span><span>#a1a1a6</span></div>
                 <div class="ramp__row" style="background:#141415;color:#8e8e94"><span>Приглушённый текст</span><span>#8e8e94</span></div>
               </div>
-              <div class="ramp" style="background:#fafafa;color:#171717">
-                <div class="ramp__title" style="color:#6e6e73">Светлая</div>
-                <div class="ramp__row" style="background:#f4f4f5"><span>Sunken · сайдбар</span><span>#f4f4f5</span></div>
-                <div class="ramp__row" style="background:#fafafa"><span>Page · фон</span><span>#fafafa</span></div>
+              <div class="ramp" style="background:#f6f6f7;color:#171717">
+                <div class="ramp__title" style="color:#5c5c61">Светлая</div>
+                <div class="ramp__row" style="background:#eeeef0"><span>Sunken · сайдбар</span><span>#eeeef0</span></div>
+                <div class="ramp__row" style="background:#f6f6f7"><span>Page · фон</span><span>#f6f6f7</span></div>
                 <div class="ramp__row" style="background:#ffffff"><span>Card · панель</span><span>#ffffff</span></div>
-                <div class="ramp__row" style="background:#f1f1f2"><span>Raised · поле</span><span>#f1f1f2</span></div>
-                <div class="ramp__row" style="background:#fafafa;color:#525252"><span>Вторичный текст</span><span>#525252</span></div>
-                <div class="ramp__row" style="background:#fafafa;color:#6e6e73"><span>Приглушённый текст</span><span>#6e6e73</span></div>
+                <div class="ramp__row" style="background:#ebebed"><span>Raised · поле</span><span>#ebebed</span></div>
+                <div class="ramp__row" style="background:#f6f6f7;color:#474747"><span>Вторичный текст</span><span>#474747</span></div>
+                <div class="ramp__row" style="background:#f6f6f7;color:#5c5c61"><span>Приглушённый текст</span><span>#5c5c61</span></div>
               </div>
             </div>
           </div>
 
           <div class="doc-block" id="color-accent">
             <h3>Акцент и смысл</h3>
-            <p class="doc-note">Янтарь занимает несколько процентов экрана. На светлой теме текст и линии акцентом берут <code>--accent-text</code> (#9a5b00), иначе контраст падает до 4:1. Основная кнопка — не акцентная: off-white на тёмной, почти чёрная на светлой.</p>
+            <p class="doc-note">Янтарь занимает несколько процентов экрана. На светлой теме сам <code>--accent</code> (#b8720d) даёт около 3,5:1 — хватает для фокуса, чекбокса и линий, но не для текста: текст акцентом берёт <code>--accent-text</code> (#854d00). Основная кнопка — не акцентная: off-white на тёмной, почти чёрная на светлой.</p>
             <div class="swatches" data-swatches="accent"></div>
           </div>
 
@@ -957,8 +957,9 @@ const ok = await confirm('Таблица будет удалена.', 'Удал�
           ['--surface-page', 'Фон страницы'],
           ['--surface-card', 'Панели, меню, окна'],
           ['--surface-raised', 'Поля, вопрос в чате'],
-          ['--hairline', 'Разделители 8%'],
-          ['--hairline-strong', 'Рамки полей 14%'],
+          ['--hairline', 'Разделители'],
+          ['--hairline-strong', 'Рамки меню, окон, подсказок'],
+          ['--border-control', 'Рамки полей и чекбоксов'],
           ['--text-primary', 'Основной текст'],
           ['--text-secondary', 'Описания'],
           ['--text-muted', 'Мета, оси'],
