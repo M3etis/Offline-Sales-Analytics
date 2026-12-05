@@ -165,6 +165,9 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     metrics_all = detect_metrics(q)
     periods = parse_periods(q, data_start, data_end) if data_end and data_start else []
     filters = detect_filters(q, values)
+    # Перечисление ищем в тексте, откуда взяты фильтры: в «а в Астане?» после «Топ-5 товаров в Алматы»
+    # Астана заменяет Алматы, а не перечисляется с ней (раньше добавлялся лишний разрез по городу)
+    enum_q = q
     for col, vals in (extra_filters or {}).items():
         filters.setdefault(col, list(vals))
     limit = detect_limit(q)
@@ -178,7 +181,9 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
         metrics_all = metrics_all or detect_metrics(pq)
         if not periods and data_end and data_start:
             periods = parse_periods(pq, data_start, data_end)
-        filters = filters or detect_filters(pq, values)
+        if not filters:
+            filters = detect_filters(pq, values)
+            enum_q = pq
         limit = limit or detect_limit(pq)
         q = pq + " " + q
 
@@ -224,7 +229,7 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
         return Plan("missing", "sql", {"concepts": list(dict.fromkeys(missing))})
 
     # Колонки фильтров с несколькими значениями («в Астане и Алматы») — это разрез, а не фильтр
-    multi = [c for c in enumerated_columns(q, values) if c in filters]
+    multi = [c for c in enumerated_columns(enum_q, values) if c in filters]
     dim_cols = {roles.get(d, d) for d in dims} | set(extra_cols)
     # «Продажи по типам оплаты»: «оплат» есть и в имени колонки, и в значении «Онлайн-оплата» —
     # колонка-разрез не может быть ещё и фильтром, если значения не перечислены явно

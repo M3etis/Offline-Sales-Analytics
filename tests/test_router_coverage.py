@@ -199,6 +199,11 @@ class StillRoutedTest(unittest.TestCase):
                 self.assertEqual(p.kind, kind)
 
     def test_follow_ups(self):
+        p = plan("а в Астане?", prev="Топ-5 товаров в Алматы")                             # 106
+        self.assertEqual((p.kind, p.kwargs["dims"], p.kwargs["limit"]), ("breakdown", ["product"], 5))
+        self.assertEqual(p.kwargs["filters"], {"region": ["Астана"]})
+        p = plan("а по прибыли?", prev="Сравни продажи Алматы и Астаны")                   # перечисление из прошлого
+        self.assertEqual((p.kwargs["dims"], p.kwargs["metric"]), (["region"], "profit"))
         p = plan("а по прибыли?", prev="Топ-10 товаров по выручке")                        # 104
         self.assertEqual((p.kind, p.kwargs["metric"], p.kwargs["limit"]), ("breakdown", "profit", 10))
         p = plan("а за сентябрь?", prev="Выручка по регионам за октябрь")                  # 105
@@ -243,6 +248,41 @@ class LimitAndDirectionTest(unittest.TestCase):
         self.assertIn("quantity", p.show_metrics)
         p = plan("Сколько SKU?")                                                            # 25
         self.assertEqual((p.kind, p.kwargs["count_dims"]), ("totals", ["product"]))
+
+
+class ValueInTwoColumnsTest(unittest.TestCase):
+    """Город есть и в колонке «город», и в названиях точек: «в Алматы» — фильтр по городу, без AND по точкам.
+
+    Раньше «Выручка в Алматы» считалась как город = Алматы AND точка IN (точки со словом «Алматы»):
+    продажи города через «Онлайн-магазин» или центральный склад выпадали (кейсы 44, 45, 54, 106).
+    """
+    VALUES = {**C1_VALUES, "торговая_точка": ["Склад Алматы", "ТРЦ Мега Алматы", "Склад Астана",
+                                              "Онлайн-магазин"]}
+
+    def plan(self, q, prev=None):
+        return route(q, C1_ROLES, self.VALUES, C1_START, C1_END, prev_question=prev)
+
+    def test_city_word_filters_only_city(self):
+        p = self.plan("Выручка в Алматы")                                                   # 45
+        self.assertEqual(p.kwargs["filters"], {"город": ["Алматы"]})
+        p = self.plan("Продажи обуви в Астане")                                             # 44
+        self.assertEqual(p.kwargs["filters"], {"группа_товаров": ["Обувь"], "город": ["Астана"]})
+
+    def test_enumeration_is_one_dimension(self):
+        p = self.plan("Сравни продажи Алматы и Астаны")                                     # 54
+        self.assertEqual(p.kind, "breakdown")
+        self.assertEqual(p.kwargs["dims"], ["город"])
+        self.assertEqual(p.kwargs["filters"], {"город": ["Алматы", "Астана"]})  # только эти два города
+
+    def test_follow_up_city(self):
+        p = self.plan("а в Астане?", prev="Топ-5 товаров в Алматы")                        # 106
+        self.assertEqual((p.kind, p.kwargs["dims"], p.kwargs["limit"]), ("breakdown", ["product"], 5))
+        self.assertEqual(p.kwargs["filters"], {"город": ["Астана"]})
+
+    def test_store_named_by_its_own_words_stays(self):
+        # «Мега Алматы» названа больше чем городом: точка остаётся фильтром
+        p = self.plan("Выручка Мега Алматы")
+        self.assertEqual(p.kwargs["filters"].get("торговая_точка"), ["ТРЦ Мега Алматы"])
 
 
 if __name__ == "__main__":

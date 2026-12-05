@@ -235,9 +235,9 @@ def detect_filters_detailed(q: str, values_by_column: dict[str, list[str]]) -> d
     «Мега» или «Алматы»; «Иванов Иван» — не «Иванова Анна» и не «Петров Иван».
     """
     ql = mask_metric_words(q)
-    found: dict[str, dict[str, str]] = {}
+    kept: dict[str, dict[str, list[str]]] = {}
     for col, values in values_by_column.items():
-        scored: dict[str, tuple[int, str]] = {}
+        scored: dict[str, list[str]] = {}
         for v in values:
             if v is None:
                 continue
@@ -247,11 +247,39 @@ def detect_filters_detailed(q: str, values_by_column: dict[str, list[str]]) -> d
             hits = [t for t in _value_tokens(sv)
                     if t not in _GENERIC_VALUE_WORDS and re.search(token_pattern(t), ql)]
             if hits:
-                scored[sv] = (len(hits), hits[0])
+                scored[sv] = hits
         if scored:
-            best = max(n for n, _ in scored.values())
-            found[col] = {sv: t for sv, (n, t) in scored.items() if n == best}
-    return found
+            best = max(len(h) for h in scored.values())
+            kept[col] = {sv: h for sv, h in scored.items() if len(h) == best}
+    _drop_partial_namesakes(kept)
+    return {col: {sv: h[0] for sv, h in vals.items()} for col, vals in kept.items() if vals}
+
+
+def _drop_partial_namesakes(kept: dict[str, dict[str, list[str]]]) -> None:
+    """Одно слово вопроса — значения в нескольких колонках: «Алматы» — город и «Склад Алматы».
+
+    Слово относится к колонке, где оно покрывает значение полнее всего (город «Алматы» целиком,
+    а в «Склад Алматы» — половина названия). В остальных колонках значения, найденные только по
+    этому слову, снимаем: раньше фильтры склеивались через AND, и продажи города через другие точки
+    выпадали. Значение, узнанное и по другим словам («Мега Алматы»), остаётся.
+    """
+    def coverage(sv: str, hits: list[str]) -> float:
+        words = [w for w in re.split(r"[^a-zа-яё0-9]+", sv.lower()) if len(w) >= 3]
+        return len(hits) / max(len(words), 1)
+
+    owners: dict[str, dict[str, float]] = {}
+    for col, vals in kept.items():
+        for sv, hits in vals.items():
+            cov = coverage(sv, hits)
+            for t in hits:
+                owners.setdefault(t, {})[col] = max(owners.get(t, {}).get(col, 0.0), cov)
+    losing = {(t, col) for t, cols in owners.items() if len(cols) > 1
+              for col, cov in cols.items() if cov < max(cols.values())}
+    if not losing:
+        return
+    for col, vals in kept.items():
+        for sv in [sv for sv, hits in vals.items() if all((t, col) in losing for t in hits)]:
+            del vals[sv]
 
 
 # Признаки логики, которую готовые запросы не покрывают: условия, вложенность, сравнение порогов
