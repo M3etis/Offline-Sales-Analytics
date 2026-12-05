@@ -379,8 +379,9 @@ def _save_assistant_message(session_id: Optional[str], db_conn, result: dict[str
 
 # ── Общие для HTTP и WebSocket: контекст диалога, кеш ответов, текст ошибки ────────────────────
 
-#: Версия логики ответов: ответы, сохранённые прежней версией (до готовых расчётов), из кеша не выдаются
-ANSWER_LOGIC_VERSION = "2026-11-pipeline-2"
+#: Версия логики ответов: ответы, сохранённые прежней версией, из кеша не выдаются. Поднята со стражем
+#: покрытия вопроса и шаблонными ответами: старые ответы на наполовину понятые вопросы не отдаём
+ANSWER_LOGIC_VERSION = "2026-12-coverage-guard-1"
 
 
 def load_context(db_conn, session_id: Optional[str], question: str) -> tuple[str, list[tuple]]:
@@ -542,8 +543,9 @@ async def process_question(question: str, db_conn, extended: bool = False, sessi
         if prep.chart_value_key:
             result["chart_value_key"] = prep.chart_value_key
 
-        if prep.answer is not None:
-            result["answer"] = prep.answer
+        ready = pipeline.ready_answer(prep, extended)
+        if ready is not None:
+            result["answer"] = ready
             if prep.error:
                 result["error"] = prep.error
         elif result["data"]:

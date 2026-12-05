@@ -96,9 +96,10 @@ async def process_question_streaming(
         if prep.chart_value_key:
             result["chart_value_key"] = prep.chart_value_key
 
-        if prep.answer is not None:
-            # Готовый ответ без генерации: встречный вопрос модели или ошибка SQL
-            result["answer"] = prep.answer
+        ready = pipeline.ready_answer(prep, extended)
+        if ready is not None:
+            # Готовый ответ без генерации: встречный вопрос модели, ошибка SQL или шаблон однозначного расчёта
+            result["answer"] = ready
             result["processing_time"] = round(time.time() - start_time, 2)
             result["_question"] = question
             if prep.error:

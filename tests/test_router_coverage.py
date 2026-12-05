@@ -195,6 +195,13 @@ class StillRoutedTest(unittest.TestCase):
         self.assertEqual((p.kind, p.kwargs["dims"]), ("breakdown", ["тип_оплаты"]))
         self.assertEqual(plan_1c("Выручка по городам за июль").kind, "breakdown")
 
+    def test_order_number_column_is_not_a_dimension(self):
+        # «номер_заказа» назван словом «заказов», но это показатель «число заказов», а не разрез по номерам
+        roles = {**C1_ROLES, "order_id": "номер_заказа"}
+        values = {**C1_VALUES, "номер_заказа": ["o1", "o2", "o3"]}
+        p = route("Сколько заказов в июле?", roles, values, C1_START, C1_END)
+        self.assertEqual((p.kind, p.show_metrics), ("totals", ["orders"]))
+
 
 class LimitAndDirectionTest(unittest.TestCase):
     def test_limit_in_words_and_before_noun(self):

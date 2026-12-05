@@ -177,7 +177,8 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     # Колонка с ролью, названная своими словами («по торговым точкам» → торговая_точка) — тоже разрез
     for col in column_mentions(q, [c for c in values if c in role_cols]):
         role = next(r for r, c in roles.items() if c == col)
-        if role not in dims:
+        # «номер_заказа», названный словом «заказов», — это показатель «число заказов», а не разрез
+        if role not in dims and role in _DIM_LABELS:
             dims.append(role)
 
     # Вопрос про разрез или показатель, которого в данных нет («категории» при данных без категорий):
