@@ -585,15 +585,20 @@ def direct_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_
         period = plan.kwargs.get("period")
         when = f" за {period.label} (это и есть запрошенный период)" if period else ""
         return f"ОТВЕТ НА ВОПРОС{when}: {'; '.join(parts)}." if parts else ""
-    if plan.kind == "timeline" and re.search(r"рост|измен|месяц к месяцу|динамик|по месяц", question.lower()):
+    if plan.kind == "timeline" and re.search(r"рост|измен|менял|месяц к месяцу|динамик|по месяц|квартал", question.lower()):
         # Полный ряд: на «рост месяц к месяцу» модель перечисляла только месяцы с ростом
         if len(rows) > 40:
             return ""  # по дням за год — сотни периодов: в пояснение не помещаются, хватит таблицы
+        metric = plan.kwargs.get("metric", "revenue")
+        ch_key = "revenue_change_pct" if metric == "revenue" else ("change_pp" if "change_pp" in rows[0] else "change_pct")
+        unit = "п.п." if ch_key == "change_pp" else "%"
+        kind = kind_of(metric, [r.get(metric) for r in rows])
         parts = []
         for r in rows:
-            ch = r.get("revenue_change_pct")
-            val = format_value(r.get("revenue"), "money")
-            parts.append(f"{r['period']} — {val}" + (f" ({ch:+.1f} %)".replace(".", ",").replace("-", "−") if ch is not None else ""))
+            ch = r.get(ch_key)
+            val = format_value(r.get(metric), kind)
+            delta = f"{ch:+.1f}".replace(".", ",").replace("-", "−") if ch is not None else None
+            parts.append(f"{r['period']} — {val}" + (f" ({delta} {unit})" if delta else ""))
         return "ОТВЕТ НА ВОПРОС (все периоды по порядку, перечисли каждый): " + "; ".join(parts) + "."
     if plan.kind == "abc" and "abc_class" in rows[0]:
         label = next(k for k, v in rows[0].items() if isinstance(v, str) and k != "abc_class")
@@ -676,7 +681,7 @@ _SALES_Q_RE = re.compile(r"выруч|продаж|продал|прода[её]
 
 #: Расчёты, которые применяют фильтры: неузнанное название в вопросе для них — повод уйти в SQL
 _FILTERABLE = {"totals", "breakdown", "compare", "timeline", "returns_overview", "abc", "loss_items",
-               "churned_customers", "customers_overview", "discount_effect", "change_by_dimension"}
+               "churned_customers", "customers_overview", "discount_effect", "change_by_dimension", "group_top"}
 
 
 def resolve_entities(conn, ctx: insights.TableCtx, question: str) -> tuple[dict[str, list[str]], list[str]]:
@@ -958,7 +963,7 @@ def growth_answer(rows: list[dict]) -> str:
 # «почему» и открытые вопросы (сводка, рекомендации) по-прежнему пишет модель.
 
 #: Расчёты, ответ на которые однозначен и собирается из строк
-_TEMPLATE_KINDS = {"totals", "breakdown", "compare", "customers_overview", "churned_customers"}
+_TEMPLATE_KINDS = {"totals", "breakdown", "compare", "customers_overview", "churned_customers", "group_top"}
 #: Вопрос просит рассуждения, а не цифры — пишет модель
 _OPEN_QUESTION_RE = re.compile(r"почему|объясни|проанализ|подробн|рекомендац|вывод|оцени|совет|"
                                r"как\s+(?:увелич|повыс|улучш|исправ)|что\s+делать")
@@ -1054,6 +1059,34 @@ def _breakdown_text(question, plan, rows, value_key, note, currency, data_range)
     return "\n\n".join(parts)
 
 
+def _group_top_text(plan, rows, currency, data_range) -> str | None:
+    """«Топ-3 «товар» по выручке в каждой группе «регион»: — Актобе: 1. … ; 2. …» — места и ничьи считает код."""
+    kw = plan.kwargs
+    metric, limit = kw["metric"], kw["limit"]
+    labels = [k for k, v in rows[0].items() if isinstance(v, str)]
+    if len(labels) != 2 or metric not in rows[0]:
+        return None
+    g_key, i_key = labels
+    nums = [r.get(metric) for r in rows]
+    groups: dict = {}
+    for r in rows:
+        groups.setdefault(r[g_key], {}).setdefault(r["place"], []).append(r)
+    what = "Лидер" if limit == 1 else f"Топ-{limit}"
+    order = ", меньшие значения" if kw.get("ascending") else ""
+    head = (f"{what} «{_label(i_key)}» по показателю «{_label(metric)}» в каждой группе «{_label(g_key)}» "
+            f"{_when(plan, data_range)}{_filters_text(kw.get('filters'))}{order}:")
+    lines = []
+    for g, places in groups.items():
+        items = []
+        for place, rs in places.items():
+            names = " и ".join(str(r[i_key]) for r in rs)
+            share = " (делят место)" if len(rs) > 1 else ""
+            value = _val(metric, rs[0].get(metric), currency, nums)
+            items.append(f"{names} — {value}{share}" if limit == 1 else f"{place}. {names} — {value}{share}")
+        lines.append(f"- {g}: " + "; ".join(items))
+    return head + "\n" + "\n".join(_capped(lines))
+
+
 def _compare_text(plan, rows, note, currency) -> str | None:
     if len(rows) != 2 or not all("period" in r for r in rows):
         return None
@@ -1110,6 +1143,8 @@ def plan_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_ke
         return _breakdown_text(question, plan, rows, value_key, note, currency, data_range)
     if plan.kind == "compare":
         return _compare_text(plan, rows, note, currency)
+    if plan.kind == "group_top":
+        return _group_top_text(plan, rows, currency, data_range)
     if plan.kind == "customers_overview":
         return _customers_text(question, plan, rows, note, currency, data_range)
     if plan.kind == "churned_customers" and (note or "").startswith("ОТВЕТ НА ВОПРОС: "):
@@ -1488,7 +1523,7 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
     if total:
         prep.note = f"Всего строк по запросу: {total}; ниже показаны первые {len(prep.data)}. " + prep.note
     if prep.data and len(prep.data) == 1 and isinstance(prep.data[0], dict) \
-            and not re.search(r"измен|рост|сниж|упал|вырос|сравн", question.lower()):
+            and not re.search(r"измен|рост|сниж|(?<![а-яё])упал|вырос|сравн", question.lower()):
         nums = [v for v in prep.data[0].values() if _is_num(v)]
         if nums and all(v < 0 for v in nums):
             # Возвраты в выгрузках 1С — отрицательные суммы: «−2,69 %» модель читала как «снизился на 2,7 %»
@@ -1639,7 +1674,8 @@ async def _prepare(question: str, contextual_question: str, db_conn, dataset_id:
             if chart and len(rows) < 2:
                 chart = None
             if value_key and plan.kind in _RANKED:
-                asc = plan.kwargs.get("ascending", False) or plan.kind == "change_by_dimension"
+                # Изменения по разрезу — по умолчанию сначала падения; «кто вырос сильнее» — сначала рост
+                asc = plan.kwargs.get("ascending", plan.kind == "change_by_dimension")
                 # «Сравни каналы: выручка, средний чек, маржа» — рейтинг по каждому показателю, иначе
                 # модель переносила порядок по среднему чеку на выручку
                 metrics = [value_key] + [m for m in plan.show_metrics if m != value_key and m in rows[0]]
@@ -1651,7 +1687,8 @@ async def _prepare(question: str, contextual_question: str, db_conn, dataset_id:
             direct = direct_answer(question, plan, rows, value_key)
             if direct:
                 note = f"{direct} {note}"
-            if plan.kind == "timeline" and _GROWTH_RE.search(question.lower()):
+            if plan.kind == "timeline" and _GROWTH_RE.search(question.lower()) \
+                    and plan.kwargs.get("metric", "revenue") == "revenue":
                 # Полный ряд пишет код: модель на «рост месяц к месяцу» перечисляла только месяцы с ростом
                 return Prepared(intent=plan.intent, data=rows, note=note, chart_type=chart,
                                 chart_value_key=value_key, answer=growth_answer(rows),

@@ -21,7 +21,7 @@ from typing import Optional
 # Порядок важен: первое совпадение — главный разрез
 DIMENSION_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("weekday", re.compile(r"дн(ям|ю|ей|и)?\s+недел|день\s+недел")),
-    ("category", re.compile(r"категори")),
+    ("category", re.compile(r"категори|групп\w*\s+(?:товар|номенклатур|продук)|(?:товарн|номенклатурн)\w*\s+групп")),
     ("manager", re.compile(r"менеджер|сотрудник|продавц|продавец")),
     ("region", re.compile(r"регион|город|област|филиал")),
     ("channel", re.compile(r"канал")),
@@ -67,9 +67,17 @@ _STOP_STEMS = ("клиент", "покупател", "товар", "магази
                "бренд", "менеджер", "категор", "издели", "вещи", "склад", "статус")
 
 
+#: «Группа товаров», «товарная группа» — категория; «товаров» в ней не второй разрез
+PRODUCT_GROUP_RE = re.compile(r"групп\w*\s+(?:товар|номенклатур|продук)\w*|(?:товарн|номенклатурн)\w*\s+групп\w*")
+
+
+def without_product_group(q: str) -> str:
+    return PRODUCT_GROUP_RE.sub(" категория ", q)
+
+
 def detect_dimensions(q: str, roles: dict[str, str]) -> list[str]:
     """Разрезы, упомянутые в вопросе и существующие в данных (weekday — если есть дата)."""
-    q = q.lower()
+    q = without_product_group(q.lower())
     found = []
     for dim, pat in DIMENSION_PATTERNS:
         if not pat.search(q):
@@ -84,7 +92,7 @@ def detect_dimensions(q: str, roles: dict[str, str]) -> list[str]:
 
 def mentioned_dimensions(q: str) -> list[str]:
     """Разрезы, упомянутые в вопросе, — независимо от того, есть ли они в данных."""
-    q = q.lower()
+    q = without_product_group(q.lower())
     return [dim for dim, pat in DIMENSION_PATTERNS if pat.search(q)]
 
 
@@ -425,6 +433,18 @@ def last_full_quarter(data_end: date) -> Period:
     return quarter_period(prev_start.year, (prev_start.month - 1) // 3 + 1)
 
 
+def months_window(data_end: date, months: int) -> tuple[Period, Period]:
+    """N последних полных месяцев и N месяцев перед ними: «последние 3 месяца против предыдущих трёх»."""
+    start = _add_months(last_full_month(data_end).start, -(months - 1))
+    prev_start = _add_months(start, -months)
+
+    def span(a: date, b: date) -> Period:
+        last = _add_months(b, -1)
+        first = MONTH_NAMES[a.month - 1] if a.year == last.year else f"{MONTH_NAMES[a.month - 1]} {a.year}"
+        return Period(f"{first}–{MONTH_NAMES[last.month - 1]} {last.year}", a, b, kind="custom")
+    return span(start, _add_months(start, months)), span(prev_start, start)
+
+
 def days_period(n: int, data_end: date, label: str) -> Period:
     end = data_end + timedelta(days=1)
     return Period(label, end - timedelta(days=n), end, kind="days", days=n)
@@ -760,7 +780,7 @@ def _current_quarter(data_end: date) -> Period:
 
 # «рост» — целым корнем: не «пРОСТо» и не «Ростов»
 COMPARISON_RE = re.compile(r"сравн|\bvs\b|против|по сравнению|изменил|изменени|динамика месяц к месяцу|месяц к месяцу|"
-                           r"(?<![а-яё])рост(?!ов)|прирост|упал|вырос")
+                           r"(?<![а-яё])рост(?!ов)|прирост|(?<![а-яё])упал|вырос")
 
 
 # ── Неузнанные названия ───────────────────────────────────────────────────────
