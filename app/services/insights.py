@@ -320,16 +320,26 @@ def breakdown(conn, ctx: TableCtx, dims: list[str], metric: str = "revenue", asc
     return rows, " ".join(n for n in notes if n)
 
 
-def _group_leaders(conn, ctx: TableCtx, dim_parts: list[tuple[str, str]], m: dict[str, str], metric: str,
-                   where: str, params: list) -> str:
-    """Для разреза из двух измерений — итог и лидер внутри каждой группы первого измерения.
+def group_leaders(conn, ctx: TableCtx, group: str, item: str, metric: str, period: Optional[Period] = None,
+                  filters: Optional[dict] = None) -> list[dict]:
+    """Лидер внутри каждой группы для любого вопроса, не только для готового разреза: SQL-путь берёт
+    отсюда «какой менеджер дал наибольшую прибыль в каждой категории». Строки — как у _leader_rows."""
+    m = metric_exprs(ctx)
+    parts = [_dim_expr(ctx, d) for d in (group, item)]
+    if metric not in m or not all(parts):
+        return []
+    where, params = _where(ctx, period, filters)
+    return _leader_rows(conn, ctx, parts, m, metric, where, params)
+
+
+def _leader_rows(conn, ctx: TableCtx, dim_parts: list[tuple[str, str]], m: dict[str, str], metric: str,
+                 where: str, params: list) -> list[dict]:
+    """[{g, leader, best, total}] — группы по убыванию итога (или значения лидера, если показатель не суммируется).
 
     Считается отдельным запросом по всем данным: строки разреза обрезаны лимитом, и сумма по ним
     давала «Астана: итого 13,72 млн» при настоящих 184,5 млн и не того лидера.
     """
-    from app.domain.ai.data_format import format_value, kind_of
-
-    (g_expr, g), (i_expr, item) = dim_parts
+    (g_expr, _), (i_expr, _) = dim_parts
     additive = metric in ("revenue", "profit", "orders", "quantity")
     totals = {}
     if additive:
@@ -338,15 +348,30 @@ def _group_leaders(conn, ctx: TableCtx, dim_parts: list[tuple[str, str]], m: dic
     best = _run(conn, f"""
         WITH p AS (SELECT {g_expr} AS g, {i_expr} AS i, {m[metric]} AS v FROM {ctx.table} WHERE {where} GROUP BY 1, 2)
         SELECT g, arg_max(i, v) AS leader, MAX(v) AS best FROM p WHERE v IS NOT NULL GROUP BY 1""", params)
-    if not best:
+    rows = [{"g": r["g"], "leader": r["leader"], "best": r["best"], "total": totals.get(r["g"]) if additive else None}
+            for r in best]
+    return sorted(rows, key=lambda r: (r["total"] if additive else r["best"]) or 0, reverse=True)
+
+
+def leaders_text(rows: list[dict], group: str, metric: str) -> str:
+    """«По группам «категория» (прибыль): Мебель: итого …, лидер Иванов И. — …»."""
+    from app.domain.ai.data_format import format_value, kind_of
+
+    if not rows:
         return ""
-    kind = kind_of(metric, [r["best"] for r in best] + list(totals.values()))
-    order = sorted(best, key=lambda r: (totals.get(r["g"]) if additive else r["best"]) or 0, reverse=True)[:30]
+    kind = kind_of(metric, [r["best"] for r in rows] + [r["total"] for r in rows if r["total"] is not None])
     parts = []
-    for r in order:
-        total = f"итого {format_value(totals.get(r['g']), kind)}, " if additive else ""
+    for r in rows[:30]:
+        total = f"итого {format_value(r['total'], kind)}, " if r["total"] is not None else ""
         parts.append(f"{r['g']}: {total}лидер {r['leader']} — {format_value(r['best'], kind)}")
-    return f"По группам «{g}» ({METRIC_LABELS.get(metric, metric)}): " + "; ".join(parts) + "."
+    more = f"; … и ещё {len(rows) - 30}" if len(rows) > 30 else ""
+    return f"По группам «{group}» ({METRIC_LABELS.get(metric, metric)}): " + "; ".join(parts) + more + "."
+
+
+def _group_leaders(conn, ctx: TableCtx, dim_parts: list[tuple[str, str]], m: dict[str, str], metric: str,
+                   where: str, params: list) -> str:
+    """Для разреза из двух измерений — итог и лидер внутри каждой группы первого измерения."""
+    return leaders_text(_leader_rows(conn, ctx, dim_parts, m, metric, where, params), dim_parts[0][1], metric)
 
 
 def compare(conn, ctx: TableCtx, periods: list[Period], filters: Optional[dict] = None) -> tuple[list[dict], str]:

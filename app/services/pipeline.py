@@ -15,14 +15,17 @@ HTTP-путь затирал готовые данные сгенерирова�
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal
 from typing import Awaitable, Callable, Optional
 
 from app.domain.ai import router as router_mod
+from app.domain.ai import sql_shape
 from app.domain.ai.data_format import KEY_LABELS, fix_magnitudes, format_rows_for_prompt, format_value, kind_of
 from app.domain.ai.question_parser import detect_ascending
 from app.domain.ai.intent_classifier import classify_intent
@@ -133,7 +136,419 @@ def ranking_note(rows: list[dict], value_key: str, ascending: bool = False) -> s
     return f"Рейтинг по показателю «{metric}» ({direction}), посчитан точно: {places}{tail}."
 
 
-_SUPERLATIVE_RE = re.compile(r"самы|больше всего|меньше всего|лучш|худш|наибол|наимен|лидер|популярн")
+def sql_ranking_note(rows: list[dict], sql: str, question: str) -> str:
+    """Рейтинг по строкам SQL модели с одной подписью — по тому, как SQL их отсортировал.
+
+    Раньше бралась колонка последнего пункта ORDER BY: на «ORDER BY region, revenue DESC» это
+    region, текстовая, и рейтинг уходил в первую числовую колонку.
+    """
+    if not rows or len(rows) < 2 or not isinstance(rows[0], dict):
+        return ""
+    first = rows[0]
+    labels = [k for k, v in first.items() if isinstance(v, str)]
+    nums = [k for k, v in first.items() if _is_num(v)]
+    if not labels or not nums:
+        return ""
+    items = sql_shape.order_items(sql) or []
+    sorted_by = [(k, not desc) for k, desc in items if k in nums]
+    if len(labels) != 1:
+        # Несколько подписей: какой рейтинг нужен, решает вопрос, а не порядок строк в SQL модели
+        # («ORDER BY region, margin_pct» давал лидеров по марже внутри города на вопрос о прибыли
+        # в каждой категории). Лидеров внутри групп считает question_views
+        return ""
+    key, asc = sorted_by[0] if sorted_by else (nums[0], detect_ascending(question))
+    return ranking_note(rows, key, asc)
+
+
+def grain_note(rows: list[dict]) -> str:
+    """Что такое одна строка, когда подписей несколько: маржу пары «категория × менеджер» модель
+    выдавала за маржинальность категории."""
+    if not rows or not isinstance(rows[0], dict):
+        return ""
+    labels = [k for k, v in rows[0].items() if isinstance(v, str)]
+    if len(labels) < 2:
+        return ""
+    combo = " × ".join(_label(k) for k in labels)
+    return (f"Каждая строка — сочетание «{combo}»: показатели строки посчитаны для этого сочетания, "
+            f"а не для «{_label(labels[0])}» в целом.")
+
+
+def _fmt_value(v) -> str:
+    return format_value(v, kind_of("", [v])) if _is_num(v) else str(v)
+
+
+def conditions_note(sql: Optional[str], data_start, data_end) -> str:
+    """Какие строки отобрал SQL и что охватывает таблица.
+
+    Раньше было только «Данные охватывают 05.12.2025–05.12.2026» — охват всей таблицы. Строки
+    результата (без даты и города) модель сверяла с вопросом «за первое полугодие» и писала,
+    что период не соответствует и данных нет.
+    """
+    f = sql_shape.applied_filters(sql or "")
+    parts = []
+    if f and f.period:
+        start, end = f.period
+        if start and end:
+            parts.append(f"период {start:%d.%m.%Y}–{end:%d.%m.%Y}")
+        else:
+            parts.append(f"период с {start:%d.%m.%Y}" if start else f"период по {end:%d.%m.%Y}")
+    for c in (f.conditions if f else []):
+        if c.op == "IN":
+            parts.append(f"{_label(c.column)}: {', '.join(map(_fmt_value, c.values))}")
+        elif c.op == "NOT IN":
+            parts.append(f"{_label(c.column)}: кроме {', '.join(map(_fmt_value, c.values))}")
+        else:
+            parts.append(f"{_label(c.column)} {c.op} {_fmt_value(c.values[0])}")
+    if parts and f and not f.complete:
+        parts.append("и другие условия запроса")
+    out = []
+    if parts:
+        out.append(f"Условия отбора уже применены к строкам: {'; '.join(parts)}. Все строки ниже — именно с этими "
+                   f"условиями: не сверяй период вопроса с охватом таблицы и не пиши, что данных за период нет.")
+    if data_start and data_end:
+        out.append(f"Вся таблица (без условий запроса) охватывает {data_start:%d.%m.%Y}–{data_end:%d.%m.%Y}.")
+        if f and f.period:
+            start, end = f.period
+            if (start and start < data_start) or (end and end > data_end):
+                out.append(f"Часть запрошенного периода вне данных: данные есть только с {data_start:%d.%m.%Y} "
+                           f"по {data_end:%d.%m.%Y} — скажи об этом.")
+    return " ".join(out)
+
+
+#: «в каждой категории», «по каждому региону», «среди каждого канала»
+_EACH_RE = re.compile(r"(?<![а-яё])(?:в|во|по|для|среди|из)\s+кажд\w*\s+[а-яё]+")
+#: Где кончается часть вопроса: «…, и покажи, какой менеджер …» — лидер ищется в своей части
+_CLAUSE_SPLIT_RE = re.compile(r"[,;.!?]|\s(?:и|а\s+также|а)\s+(?=покажи|назови|скажи|определи|выведи|какой|какая|какие|кто)")
+
+
+def _query_filters(ctx: insights.TableCtx, sql: str):
+    """Условия SQL модели в виде, который принимают готовые расчёты: (период, фильтры-равенства).
+
+    None — условия не переносятся: OR, JOIN, сравнение «больше/меньше» по числам, неизвестная колонка.
+    """
+    from app.domain.ai.question_parser import Period
+
+    f = sql_shape.applied_filters(sql or "")
+    if not f or not f.complete:
+        return None
+    columns = {c.lower(): c for c in ctx.columns}
+    filters: dict[str, list] = {}
+    for c in f.conditions:
+        col = columns.get(c.column.lower())
+        if not col or c.op not in ("=", "IN") or col in filters:
+            return None
+        filters[col] = [str(v) for v in c.values]
+    period = None
+    if f.period:
+        start = f.period[0] or ctx.data_start
+        end = f.period[1] or ctx.data_end
+        if not start or not end or start > end:
+            return None
+        period = Period(f"{start:%d.%m.%Y}–{end:%d.%m.%Y}", start, end + timedelta(days=1))
+    return period, filters
+
+
+@dataclass
+class QuestionViews:
+    """Части вопроса, посчитанные кодом с условиями отбора из SQL модели.
+
+    leaders — «какой менеджер дал наибольшую прибыль в каждой категории»: строки insights.group_leaders.
+    comparisons — «сравни маржинальность по категориям в Алматы и Астане»: по одному на каждый
+    перечисленный показатель, значения по группам и в целом.
+    *_wanted — эта часть в вопросе есть; unparsed — в вопросе есть то, чего код не разбирает (второй
+    период, «топ-5», лишний разрез). Ответ собирает код, только если всё распознано и посчитано.
+    """
+    period: object = None
+    filters: dict = field(default_factory=dict)
+    leaders_wanted: bool = False
+    comparison_wanted: bool = False
+    leaders: Optional[dict] = None
+    comparisons: list = field(default_factory=list)
+    unparsed: str = ""
+
+    @property
+    def any(self) -> bool:
+        return bool(self.leaders or self.comparisons)
+
+    @property
+    def complete(self) -> bool:
+        return (self.any and not self.unparsed and (self.leaders is not None or not self.leaders_wanted)
+                and (bool(self.comparisons) or not self.comparison_wanted))
+
+
+def _leader_clause(q: str, each: re.Match) -> tuple[str, str]:
+    """Часть вопроса с «в каждой …» и всё остальное."""
+    bounds = [0] + [m.end() for m in _CLAUSE_SPLIT_RE.finditer(q) if m.end() <= each.start()]
+    start = bounds[-1]
+    stop = next((m.start() for m in _CLAUSE_SPLIT_RE.finditer(q, each.end())), len(q))
+    return q[start:stop], q[:start] + " " + q[stop:]
+
+
+#: Между словами показателей при перечислении: «выручк|у и число |заказ», «маржу, средний чек и выручку»
+_METRIC_JOIN_RE = re.compile(r"^[а-яё]*\s*(?:,\s*(?:и\s+|а\s+также\s+)?|и\s+|а\s+также\s+)(?:[а-яё]+\s+)?$")
+
+
+def asked_metrics(text: str) -> list[str]:
+    """Показатели, которые вопрос перечисляет через «и» или запятую, вместе с главным (detect_metric).
+
+    Остальные слова показателей — часть условий или разрезов: «только завершённые заказы»,
+    «по каналам продаж» не делают из вопроса о марже вопрос о числе заказов и выручке.
+    """
+    from app.domain.ai.question_parser import METRIC_PATTERNS, detect_metric
+
+    main = detect_metric(text)
+    if not main:
+        return []
+    hits: list[tuple[int, int, str]] = []
+    for start, end, metric in sorted((m.start(), m.end(), metric) for metric, pat in METRIC_PATTERNS
+                                     for m in pat.finditer(text)):
+        if hits and start < hits[-1][1]:
+            continue  # «средний чек» и «чек», «сумма продаж» и «продаж» — одно слово показателя
+        hits.append((start, end, metric))
+    chains, chain = [], []
+    for i, hit in enumerate(hits):
+        if chain and not _METRIC_JOIN_RE.match(text[hits[i - 1][1]:hit[0]]):
+            chains.append(chain)
+            chain = []
+        chain.append(hit[2])
+    chains.append(chain)
+    found = next(c for c in chains if main in c)
+    return list(dict.fromkeys(found))
+
+
+def _leftover(rest: str, ctx: insights.TableCtx, question: str, dims: list[str]) -> str:
+    """Что вопрос спрашивает сверх распознанного — тогда текст пишет модель с точными частями в пояснении."""
+    from app.domain.ai.question_parser import detect_limit, parse_periods
+
+    if _SUPERLATIVE_RE.search(rest) or detect_limit(rest):
+        return "рейтинг вне «в каждой …»"
+    if ctx.data_start and ctx.data_end and len(parse_periods(question, ctx.data_start, ctx.data_end)) > 1:
+        return "несколько периодов"
+    if len(dims) > 1:
+        return "несколько разрезов"
+    return ""
+
+
+def question_views(conn, ctx: Optional[insights.TableCtx], question: str, sql: str) -> Optional[QuestionViews]:
+    """Ответ на части вопроса, посчитанный кодом: строки SQL модели бывают не в том разрезе.
+
+    «Сравни маржинальность по категориям в Алматы и Астане … какой менеджер дал наибольшую прибыль
+    в каждой категории» — модель писала один SQL с менеджером, категорией и городом, и рассказчик
+    выдавал маржу менеджера за маржу категории, а прибыль брал из соседней колонки. Здесь условия
+    отбора берутся из SQL модели (их она пишет верно), разрезы — из вопроса, числа — готовыми
+    расчётами. None — условия SQL не переносятся в готовые расчёты.
+    """
+    from app.domain.ai.question_parser import detect_dimensions, detect_metric
+
+    if ctx is None or not ctx.roles:
+        return None
+    taken = _query_filters(ctx, sql)
+    if taken is None:
+        return None
+    q = question.lower()
+    each = _EACH_RE.search(q)
+    views = QuestionViews(period=taken[0], filters=taken[1],
+                          leaders_wanted=bool(each and _SUPERLATIVE_RE.search(q)),
+                          comparison_wanted=classify_intent(question) == "comparison")
+    rest = q
+    if views.leaders_wanted:
+        # В части с «в каждой …» — кто (менеджер), в чём (прибыль), в разрезе чего (категория)
+        clause, rest = _leader_clause(q, each)
+        groups = detect_dimensions(each.group(0), ctx.roles)
+        items = [d for d in detect_dimensions(clause, ctx.roles) if d not in groups]
+        metric = detect_metric(clause) or "revenue"
+        if len(groups) == 1 and len(items) == 1 and not detect_ascending(clause):
+            rows = insights.group_leaders(conn, ctx, groups[0], items[0], metric, views.period, views.filters)
+            if rows:
+                views.leaders = {"group": groups[0], "item": items[0], "metric": metric, "rows": rows}
+    compared = [col for col, vals in views.filters.items() if len(set(vals)) >= 2]
+    col = compared[0] if views.comparison_wanted and len(compared) == 1 else None
+    dims = [d for d in detect_dimensions(rest, ctx.roles) if ctx.roles.get(d) != col]
+    views.unparsed = _leftover(rest, ctx, question, dims)
+    if not views.comparison_wanted:
+        if views.leaders_wanted and not views.unparsed and (dims or detect_metric(rest)):
+            # «Покажи выручку по месяцам и какой менеджер лучший в каждой категории» — выручку код не считал
+            views.unparsed = "другая часть вопроса"
+        return views
+    if col is None or len(dims) > 1:
+        return views
+    metrics = asked_metrics(rest) or ["revenue"]
+    totals, _ = insights.breakdown(conn, ctx, [col], metrics[0], period=views.period, filters=views.filters)
+    rows, group, cut = [], None, ""
+    if dims:
+        group = ctx.roles.get(dims[0], dims[0])
+        rows, cut = insights.breakdown(conn, ctx, [dims[0], col], metrics[0], period=views.period,
+                                       filters=views.filters)
+        rows = sorted(rows, key=lambda r: (str(r.get(group)), str(r.get(col))))
+    if "Всего групп:" in cut or not totals or (dims and not rows):
+        return views  # строки разреза обрезаны лимитом — шаблон показал бы не все группы
+    for metric in metrics:
+        if metric in totals[0] and (not rows or metric in rows[0]):
+            views.comparisons.append({"col": col, "metric": metric, "group": group, "rows": rows,
+                                      "values": [r.get(col) for r in totals], "totals": totals})
+    if len(views.comparisons) < len(metrics):
+        views.comparisons = []  # одного из перечисленных показателей нет в данных
+    return views
+
+
+def _compare_line(rows: list[dict], group: Optional[str], col: str, metric: str) -> str:
+    kind = kind_of(metric, [r.get(metric) for r in rows])
+    if group is None:
+        return ", ".join(f"{r.get(col)} — {format_value(r.get(metric), kind)}" for r in rows)
+    by_group: dict = {}
+    for r in rows:
+        by_group.setdefault(r.get(group), []).append(f"{r.get(col)} {format_value(r.get(metric), kind)}")
+    return "; ".join(f"{g}: {', '.join(vs)}" for g, vs in by_group.items())
+
+
+def views_note(views: Optional[QuestionViews]) -> str:
+    """Посчитанные части вопроса — для рассказчика (режим «подробно» и неполное разложение)."""
+    if not views or not views.any:
+        return ""
+    notes = []
+    if views.leaders:
+        lv = views.leaders
+        notes.append(insights.leaders_text(lv["rows"], _label(lv["group"]), lv["metric"]))
+    for c in views.comparisons:
+        parts = [_compare_line(c["rows"], c["group"], c["col"], c["metric"])] if c["group"] else []
+        parts.append(("в целом: " if parts else "") + _compare_line(c["totals"], None, c["col"], c["metric"]))
+        notes.append(f"Сравнение «{_label(c['col'])}» по показателю «{_label(c['metric'])}» — " + "; ".join(parts))
+    return ("ОТВЕТ НА ВОПРОС (посчитан точно, с теми же условиями отбора, что у запроса; цифры и лидеров бери отсюда, "
+            "а не из строк ниже): " + ". ".join(n.rstrip(".") for n in notes) + ".")
+
+
+def _views_scope(views: QuestionViews, skip: Optional[str] = None) -> str:
+    """«период 01.01.2026–30.06.2026; статус: completed» — условия, с которыми посчитан ответ."""
+    parts = [f"период {views.period.label}"] if views.period else []
+    parts += [f"{_label(col)}: {', '.join(map(str, vals))}" for col, vals in views.filters.items() if col != skip]
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
+def _capped(lines: list[str]) -> list[str]:
+    if len(lines) <= _ROW_LIMIT:
+        return lines
+    return lines[:_ROW_LIMIT] + [f"… и ещё {len(lines) - _ROW_LIMIT} — полный список в таблице."]
+
+
+def _comparison_text(c: dict, views: QuestionViews, currency: str) -> str:
+    col, metric, group = c["col"], c["metric"], c["group"]
+    values = c["values"]
+    nums = [r.get(metric) for r in c["rows"] + c["totals"]]
+    names = " и ".join(map(str, values)) if len(values) == 2 else ", ".join(map(str, values))
+    head = (f"{_cap(_label(metric))}" + (f" по группам «{_label(group)}»" if group else "")
+            + f": {names}{_views_scope(views, col)}:")
+    lines, wins = [], {}
+    if group:
+        by_group: dict = {}
+        for r in c["rows"]:
+            by_group.setdefault(r.get(group), {})[r.get(col)] = r.get(metric)
+        for g, vals in by_group.items():
+            lines.append(f"- {g}: " + ", ".join(f"{v} — {_val(metric, vals.get(v), currency, nums)}" for v in values))
+            scored = [(vals[v], v) for v in values if _is_num(vals.get(v))]
+            if len(scored) == len(values) and len({s for s, _ in scored}) == len(scored):
+                top = max(scored)[1]
+                wins[top] = wins.get(top, 0) + 1
+        lines = _capped(lines)
+    total = {r.get(col): r.get(metric) for r in c["totals"]}
+    lines.append(f"- {'В целом' if group else 'Итого'}: "
+                 + ", ".join(f"{v} — {_val(metric, total.get(v), currency, nums)}" for v in values))
+    text = head + "\n" + "\n".join(lines)
+    scored = [(total[v], v) for v in values if _is_num(total.get(v))]
+    if len(values) == 2 and len(scored) == 2 and scored[0][0] != scored[1][0]:
+        (hi, a), (lo, b) = sorted(scored, reverse=True)
+        diff = float(hi) - float(lo)
+        gap = (format_value(diff, "pct").replace(" %", " п.п.") if metric == "margin_pct"
+               else _val(metric, diff, currency, nums))
+        summary = [f"В целом выше — {a}: на {gap}"]
+        if group and wins:
+            # Группы, где значение есть только у одного из сравниваемых, в счёт не идут
+            n = sum(wins.values())
+            summary.append("По группам: " + ", ".join(f"{v} выше в {wins.get(v, 0)} из {n}" for v in values))
+        text += "\n\n" + " ".join(s.rstrip(".") + "." for s in summary)
+    return text
+
+
+def _leaders_answer(lv: dict, views: QuestionViews, currency: str) -> str:
+    rows, metric = lv["rows"], lv["metric"]
+    nums = [r["best"] for r in rows] + [r["total"] for r in rows if r["total"] is not None]
+    head = (f"{_cap(_label(lv['item']))} с наибольшим показателем «{_label(metric)}» в каждой группе "
+            f"«{_label(lv['group'])}»{_views_scope(views)}:")
+    lines = []
+    for r in rows:
+        line = f"- {r['g']}: {r['leader']} — {_val(metric, r['best'], currency, nums)}"
+        if r["total"] is not None:
+            line += f" (всего по группе {_val(metric, r['total'], currency, nums)})"
+        lines.append(line)
+    return head + "\n" + "\n".join(_capped(lines))
+
+
+def views_answer(views: Optional[QuestionViews], question: str, currency: str,
+                 rows: Optional[list] = None) -> Optional[str]:
+    """Текст ответа без модели, если код посчитал все распознанные части вопроса.
+
+    Рассказчик получал эти же числа в пояснении и всё равно путал лидеров («Мебель: Лебедева»
+    при лидере Иванове) и писал неверный вывод о том, какой город впереди. Так же, как готовые
+    расчёты (plan_answer), однозначный ответ собирает код; «почему», «оцени» и т. п. пишет модель.
+    rows — строки SQL под ответом: если они в другом разрезе, об этом последняя строка ответа.
+    """
+    if not views or not views.complete or _OPEN_QUESTION_RE.search(question.lower()):
+        return None
+    parts = [_comparison_text(c, views, currency) for c in views.comparisons]
+    if views.leaders:
+        parts.append(_leaders_answer(views.leaders, views, currency))
+    labels = [k for k, v in rows[0].items() if isinstance(v, str)] if rows and isinstance(rows[0], dict) else []
+    if labels:
+        parts.append(f"Таблица под ответом — строки запроса в разрезе «{' × '.join(_label(k) for k in labels)}».")
+    return "\n\n".join(parts)
+
+
+def _question_values(ctx: Optional[insights.TableCtx], question: str) -> dict[str, list]:
+    """Значения колонок, названные в вопросе: {"region": ["Астана", "Алматы"]} — как их находит роутер."""
+    from app.domain.ai.question_parser import detect_filters
+
+    if ctx is None or not ctx.values:
+        return {}
+    try:
+        return detect_filters(question, ctx.values)
+    except Exception as e:  # noqa: BLE001 — проверка необязательна
+        logger.warning(f"Question values failed: {e}")
+        return {}
+
+
+def ignored_note(ignored: list[tuple[str, list]]) -> str:
+    cols = "; ".join(f"{_label(col)} ({', '.join(map(_fmt_value, vals))})" for col, vals in ignored)
+    return (f"Запрос не учёл значения из вопроса — {cols}: строки посчитаны без этого условия. Скажи об этом "
+            f"прямо и не выдавай строки за ответ именно по этим значениям.")
+
+
+def ignored_complaint(ignored: list[tuple[str, list]], compare: bool) -> str:
+    """Текст для исправления SQL: в вопросе названы значения, а запрос их не касается."""
+    col, vals = ignored[0]
+    listed = ", ".join(f"'{v}'" for v in vals)
+    split = (f" Вопрос сравнивает эти значения — добавь {col} и в SELECT и GROUP BY, чтобы они не сложились."
+             if compare and len(vals) > 1 else "")
+    return (f"Запрос выполнился, но не отвечает на вопрос: в вопросе названы значения колонки {col} ({listed}), "
+            f"а в запросе нет ни этой колонки, ни этих значений. Добавь условие WHERE {col} IN ({listed}).{split} "
+            f"Остальные условия, показатели и разрезы сохрани.")
+
+
+def unsplit_note(merged: list[tuple[str, list]]) -> str:
+    cols = "; ".join(f"{_label(col)} ({', '.join(map(_fmt_value, vals))})" for col, vals in merged)
+    return (f"Запрос не разделил значения {cols}: в строках они сложены вместе, сравнения между ними нет — "
+            f"скажи об этом прямо и не придумывай различий.")
+
+
+def unsplit_complaint(merged: list[tuple[str, list]]) -> str:
+    """Текст для исправления SQL: запрос выполнился, но не отвечает на сравнение."""
+    col, vals = merged[0]
+    listed = ", ".join(map(_fmt_value, vals))
+    return (f"Запрос выполнился, но не отвечает на вопрос: вопрос сравнивает значения колонки {col} ({listed}), "
+            f"а запрос складывает их в одну сумму — {col} нет ни в SELECT, ни в GROUP BY. Добавь {col} в SELECT и "
+            f"GROUP BY (или посчитай показатели отдельно для каждого значения: SUM(...) FILTER (WHERE {col} = ...)). "
+            f"Остальные условия, показатели и разрезы сохрани.")
+
+
+_SUPERLATIVE_RE = re.compile(r"самы|больше всего|меньше всего|лучш|худш|наибол|наимен|лидер|лидир|популярн")
 
 
 _RELATIVE_PERIOD_RE = re.compile(
@@ -1025,9 +1440,50 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
                        else "Не получилось построить запрос к данным. Попробуйте переформулировать вопрос.")
         return prep
 
-    prep.note = insights.DEFINITIONS_NOTE if ctx and ctx.table == table_name else ""
-    if ctx and ctx.table == table_name and ctx.data_start and ctx.data_end:
-        prep.note = f"Данные охватывают {ctx.data_start:%d.%m.%Y}–{ctx.data_end:%d.%m.%Y}. " + prep.note
+    own_table = bool(ctx and ctx.table == table_name)
+    repair = functools.partial(_repair_sql, contextual_question=contextual_question, sys_prompt=sys_prompt,
+                               is_group=is_group, ollama_client=ollama_client, db_conn=db_conn, post=post)
+    wanted = _question_values(ctx, question) if own_table else {}
+    ignored = sql_shape.ignored_values(prep.sql or "", wanted)
+    if ignored:
+        # «Между Астаной и Алматы», а в SQL города нет: строки по всем городам. Одна попытка исправить
+        await status("Уточняю запрос: добавляю условия из вопроса...")
+        fixed = await repair(prep.sql, ignored_complaint(ignored, prep.intent == "comparison"),
+                             lambda s, _: not sql_shape.ignored_values(s, wanted))
+        if fixed:
+            prep.sql, prep.data = fixed
+            ignored = []
+    merged = sql_shape.merged_values(prep.sql or "") if prep.intent == "comparison" else []
+    if merged:
+        # «Сравни … в Алматы и Астане», а SQL сложил города в одну сумму. Одна попытка исправить;
+        # не вышло — оставляем строки, но говорим рассказчику, что сравнения в них нет
+        await status("Уточняю запрос: разделяю сравниваемые значения...")
+        split = await repair(prep.sql, unsplit_complaint(merged), lambda s, _: not sql_shape.merged_values(s))
+        if split:
+            prep.sql, prep.data = split
+            merged = []
+
+    prep.note = insights.DEFINITIONS_NOTE if own_table else ""
+    scope = conditions_note(prep.sql, ctx.data_start if own_table else None, ctx.data_end if own_table else None)
+    try:
+        # Запрос не учёл значения из вопроса — его условия не те, и точные расчёты по ним были бы не о том
+        views = None if ignored else await asyncio.to_thread(question_views, db_conn, ctx if own_table else None,
+                                                             question, prep.sql or "")
+    except Exception as e:  # noqa: BLE001 — расчёт частей вопроса необязателен: остаются строки SQL
+        logger.warning(f"Question views failed: {e}")
+        views = None
+    missing_leaders = ""
+    if not (views and views.leaders) and _EACH_RE.search(question.lower()) and _SUPERLATIVE_RE.search(question.lower()):
+        missing_leaders = ("Лидеры внутри каждой группы кодом не посчитаны: назови лидера, только если он прямо виден "
+                           "в строках по нужному показателю, иначе скажи, что эта часть не посчитана.")
+    prep.note = " ".join(p for p in (views_note(views), scope, ignored_note(ignored) if ignored else "",
+                                     unsplit_note(merged) if merged else "", missing_leaders,
+                                     grain_note(prep.data or []), prep.note) if p)
+    prep.extra["views"] = bool(views and views.any)
+    composed = views_answer(views, question, answer_currency(prep, db_conn), prep.data) if views else None
+    if composed:
+        # Все распознанные части вопроса посчитаны кодом — текст собирается из них (в «подробно» пишет модель)
+        prep.extra["template"] = composed
     total = await _total_rows(db_conn, prep.sql, len(prep.data or []))
     if total:
         prep.note = f"Всего строк по запросу: {total}; ниже показаны первые {len(prep.data)}. " + prep.note
@@ -1051,31 +1507,42 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
         # Список без чисел (товары, документы): модель отвечала «таких нет», получив 100 строк
         prep.answer = list_answer(prep.data, total)
         return prep
-    if prep.data and len(prep.data) >= 2 and isinstance(prep.data[0], dict):
-        num, asc = _order_column(prep.sql or "", prep.data[0])
-        if num is None:
-            num = next((k for k, v in prep.data[0].items() if _is_num(v)), None)
-            asc = detect_ascending(question)
-        if num:
-            prep.note = f"{ranking_note(prep.data, num, asc)} {prep.note}".strip()
+    ranking = sql_ranking_note(prep.data or [], prep.sql or "", question)
+    if ranking:
+        prep.note = f"{ranking} {prep.note}".strip()
     return prep
 
 
-def _order_column(sql: str, row: dict) -> tuple[Optional[str], bool]:
-    """Колонка внешнего ORDER BY и направление: рейтинг — по тому, по чему SQL сортировал.
+async def _repair_sql(sql: str, complaint: str, accept: Callable[[str, list], bool], contextual_question: str,
+                     sys_prompt: str, is_group: bool, ollama_client, db_conn, post) -> Optional[tuple[str, list]]:
+    """Одна попытка исправить SQL, который выполнился, но не отвечает на вопрос.
 
-    Раньше рейтинг строился по первой числовой колонке: «ORDER BY stoimost» давал «1-е место» по остатку.
+    (SQL, строки), если исправленный запрос выполнился, вернул строки и accept его принял; иначе None —
+    остаются исходные строки.
     """
-    m = None
-    for m in re.finditer(r"\bORDER\s+BY\s+(\"?[\w]+\"?)(?:\s+(ASC|DESC))?", sql, re.IGNORECASE):
-        pass
-    if not m:
-        return None, False
-    col = m.group(1).strip('"')
-    key = next((k for k in row if k.lower() == col.lower()), None)
-    if key is None or not _is_num(row.get(key)):
-        return None, False
-    return key, (m.group(2) or "ASC").upper() == "ASC"
+    try:
+        fixed = await ollama_client.fix_sql(_trim_history(contextual_question), sql, complaint, sys_prompt, is_group)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 — исправление необязательно: остаются исходные строки
+        logger.warning(f"Repair request failed: {e}")
+        return None
+    if not fixed or fixed.strip().upper().startswith("CLARIFY:"):
+        return None
+    candidate = post(fixed)
+    if not full_validate(candidate)[0]:
+        return None
+    try:
+        executed = sanitize_sql(candidate)
+        rows = await _run_sql(db_conn, executed)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.info(f"Repaired SQL failed, keeping original rows: {str(e)[:200]}")
+        return None
+    if not rows or not accept(executed, rows):
+        return None
+    return executed, rows
 
 
 # ── Точка входа ───────────────────────────────────────────────────────────────

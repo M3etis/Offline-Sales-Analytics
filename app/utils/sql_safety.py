@@ -90,7 +90,7 @@ def sanitize_sql(sql: str, max_rows: int = 1000) -> str:
 
 
 def _has_outer_limit(sql: str) -> bool:
-    tree = _parse_sql_tree(sql)
+    tree = parse_sql_tree(sql)
     if tree is None:
         return re.search(r'\bLIMIT\s+\d+\s*(OFFSET\s+\d+\s*)?$', sql, flags=re.IGNORECASE) is not None
     statements = tree.get('statements') or []
@@ -141,7 +141,7 @@ _parser_conn: duckdb.DuckDBPyConnection | None = None
 _parser_lock = threading.Lock()
 
 
-def _parse_sql_tree(sql: str) -> dict | None:
+def parse_sql_tree(sql: str) -> dict | None:
     """Дерево разбора запроса от самого DuckDB или None, если разобрать не удалось."""
     global _parser_conn
     try:
@@ -201,7 +201,7 @@ def validate_tables(sql: str) -> tuple[bool, Optional[str]]:
     перечисление через запятую, имена в кавычках, подзапросы и табличные функции
     (read_text, glob, read_json…), которыми можно прочитать файлы или служебные таблицы.
     """
-    tree = _parse_sql_tree(sql)
+    tree = parse_sql_tree(sql)
     if tree is None:
         # Не разобралось — запрос всё равно упадёт при выполнении; оставляем прежнюю проверку,
         # чтобы пользователь и цикл автоисправления получили привычную ошибку DuckDB

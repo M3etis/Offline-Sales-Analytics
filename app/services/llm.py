@@ -425,7 +425,7 @@ def _save_assistant_message(session_id: Optional[str], db_conn, result: dict[str
 
 #: Версия логики ответов: ответы, сохранённые прежней версией, из кеша не выдаются. Поднята со стражем
 #: покрытия вопроса и шаблонными ответами: старые ответы на наполовину понятые вопросы не отдаём
-ANSWER_LOGIC_VERSION = "2026-12-coverage-guard-1"
+ANSWER_LOGIC_VERSION = "2026-12-sql-conditions-groups-3"
 
 
 def load_context(db_conn, session_id: Optional[str], question: str) -> tuple[str, list[tuple]]:
