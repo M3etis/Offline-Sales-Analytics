@@ -3,6 +3,8 @@ from __future__ import annotations
 Используется ассистентом для понимания структуры данных на обоих языках.
 """
 
+import re
+
 # Основной словарь: английское название → русское название + синонимы
 COLUMN_TRANSLATIONS = {
     # === ДАТЫ И ВРЕМЯ ===
@@ -655,25 +657,22 @@ COLUMN_SYNONYMS = {
 
 
 def get_column_mapping_hint(available_columns: list[str]) -> str:
-    """Generate a hint for the LLM about column name mappings based on available columns."""
+    """Смысл колонок с непонятными для русского вопроса именами: «revenue = выручка», «qty = количество».
+
+    Русским колонкам подсказка не нужна. Раньше она дописывала к ним английские имена («бренд = brand»,
+    «количество = count») — модель писала в SQL несуществующие колонки. Английские синонимы канонических
+    имён («qty» → quantity) тоже не называем: в SQL допустимо только имя из схемы.
+    """
     hints = []
     for col in available_columns:
         col_lower = col.lower().strip()
-        # Check direct translations
+        if re.search(r"[а-яё]", col_lower):
+            continue
         if col_lower in COLUMN_TRANSLATIONS:
-            ru_name = COLUMN_TRANSLATIONS[col_lower]
-            hints.append(f"{col} = {ru_name}")
-        # Check reverse translations
-        elif col_lower in REVERSE_TRANSLATIONS:
-            en_name = REVERSE_TRANSLATIONS[col_lower]
-            hints.append(f"{col} = {en_name}")
-        # Check synonyms
-        elif col_lower in COLUMN_SYNONYMS:
-            canonical = COLUMN_SYNONYMS[col_lower]
-            if canonical in COLUMN_TRANSLATIONS:
-                hints.append(f"{col} = {COLUMN_TRANSLATIONS[canonical]} ({canonical})")
-    
-    return "; ".join(hints) if hints else ""
+            hints.append(f"{col} = {COLUMN_TRANSLATIONS[col_lower]}")
+        elif col_lower in COLUMN_SYNONYMS and COLUMN_SYNONYMS[col_lower] in COLUMN_TRANSLATIONS:
+            hints.append(f"{col} = {COLUMN_TRANSLATIONS[COLUMN_SYNONYMS[col_lower]]}")
+    return "; ".join(hints)
 
 
 def translate_column_name(name: str) -> str | None:

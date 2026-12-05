@@ -73,7 +73,7 @@ def get_system_prompt(table_name: str, schema_str: str, column_names: list[str] 
     if column_names:
         hint = get_column_mapping_hint(column_names)
         if hint:
-            column_mapping_hint = f"\nМАППИНГ КОЛОНОК (EN ↔ RU):\n{hint}\n"
+            column_mapping_hint = f"\nСМЫСЛ КОЛОНОК (имена в SQL — только как в схеме):\n{hint}\n"
     defs = ""
     if definitions:
         defs = "\nОПРЕДЕЛЕНИЯ ПОКАЗАТЕЛЕЙ (используй ровно эти формулы):\n" + "\n".join(f"  - {d}" for d in definitions) + "\n"
@@ -141,11 +141,10 @@ def get_sql_prompt(table_name: str, column_names: str, question: str, examples: 
     examples_block = ""
     if examples:
         examples_lines = []
-        for i, ex in enumerate(examples, 1):
-            if ex.get("sql"):
-                # Эталонные примеры несут сам вопрос; примеры из истории — только текст ответа
-                q = ex.get("question") or f"{ex.get('answer', '')[:80]}..."
-                examples_lines.append(f"Пример {i}:\nВопрос: {q}\nSQL: {ex['sql']}")
+        for ex in examples:
+            # Пример без вопроса пропускаем: подпись началом ответа («Вопрос: Выручка составила…») сбивала модель
+            if ex.get("sql") and ex.get("question"):
+                examples_lines.append(f"Пример {len(examples_lines) + 1}:\nВопрос: {ex['question']}\nSQL: {ex['sql']}")
         if examples_lines:
             examples_block = "\n\nПРИМЕРЫ ПРАВИЛЬНЫХ ЗАПРОСОВ К ЭТОЙ ТАБЛИЦЕ:\n" + "\n\n".join(examples_lines) + "\n"
 
