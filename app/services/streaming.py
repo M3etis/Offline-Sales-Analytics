@@ -5,7 +5,7 @@ import asyncio
 from typing import Any, Optional, Callable, Awaitable
 
 from app.services.llm import (
-    ollama_client,
+    get_llm,
     _save_user_message,
     _save_assistant_message,
     _inject_count_header,
@@ -61,6 +61,7 @@ async def process_question_streaming(
         "processing_time": 0,
     }
 
+    llm = get_llm(db_conn)
     contextual_question, history_rows = load_context(db_conn, session_id, question)
 
     # Save user message first (for session history)
@@ -86,7 +87,7 @@ async def process_question_streaming(
         _check_cancel()
         prep = await pipeline.prepare(
             question, contextual_question, db_conn, dataset_id,
-            status=_status, history_rows=history_rows, ollama_client=ollama_client,
+            status=_status, history_rows=history_rows, ollama_client=llm,
             few_shot_history=lambda: _get_few_shot_examples(db_conn, dataset_id, classify_intent_fast(question)),
         )
         result["intent"] = prep.intent
@@ -96,9 +97,10 @@ async def process_question_streaming(
         if prep.chart_value_key:
             result["chart_value_key"] = prep.chart_value_key
 
-        if prep.answer is not None:
-            # Готовый ответ без генерации: встречный вопрос модели или ошибка SQL
-            result["answer"] = prep.answer
+        ready = pipeline.ready_answer(prep, extended)
+        if ready is not None:
+            # Готовый ответ без генерации: встречный вопрос модели, ошибка SQL или шаблон однозначного расчёта
+            result["answer"] = ready
             result["processing_time"] = round(time.time() - start_time, 2)
             result["_question"] = question
             if prep.error:
@@ -120,8 +122,8 @@ async def process_question_streaming(
                 answer_parts.append(header)
                 await ws_send({"type": "token", "text": header})
 
-            async for token in ollama_client.generate_stream(prompt, system=system_msg,
-                                                             num_predict=pipeline.SUMMARY_NUM_PREDICT):
+            async for token in llm.generate_stream(prompt, system=system_msg,
+                                                   num_predict=pipeline.SUMMARY_NUM_PREDICT):
                 _check_cancel()
                 try:
                     clarification = clarification_queue.get_nowait()
@@ -135,7 +137,7 @@ async def process_question_streaming(
             body = "".join(answer_parts)[len(header):].strip()
             # Финальный ответ из «result» заменяет в интерфейсе стриминговый текст —
             # поэтому исправления (разряды, иероглифы, служебные теги) пользователь увидит
-            body = await pipeline.regenerate_if_needed(body, prompt, system_msg, ollama_client, prep)
+            body = await pipeline.regenerate_if_needed(body, prompt, system_msg, llm, prep)
             result["answer"] = header + pipeline.finalize_answer(body, prep, db_conn)
         else:
             result["answer"] = pipeline.EMPTY_ANSWER if result.get("sql") else "По вашему запросу нет данных."

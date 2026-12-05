@@ -47,7 +47,7 @@ export default function LoginPage() {
 
         <div className="login__intro">
           <h1 className="login__title">Вход</h1>
-          <p className="login__lead">Данные и модель работают на этом компьютере</p>
+          <p className="login__lead">Данные и модель работают на этом компьютере, облачные модели — по желанию</p>
         </div>
 
         <form className="login__form" onSubmit={handleSubmit} noValidate>

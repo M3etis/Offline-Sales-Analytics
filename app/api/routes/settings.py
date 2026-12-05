@@ -8,6 +8,7 @@ import uuid
 from app.core.dependencies import get_db, get_current_admin, require_permission
 from app.core.config import settings as app_settings
 from app.services.model_catalog import ACTIVE_MODEL_KEY
+from app.services.cloud_llm import CLOUD_SETTING_KEYS
 from app.services.currency import (
     LOCAL_CURRENCY_CHANGED_KEY,
     LOCAL_CURRENCY_DEFAULT_KEY,
@@ -28,7 +29,8 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 _assistant = Depends(require_permission("settings_assistant"))
 
 #: Ключи system_settings, у которых есть своя ручка с проверкой прав
-PROTECTED_CONFIG_KEYS = {ACTIVE_MODEL_KEY, LOCAL_CURRENCY_DEFAULT_KEY, LOCAL_CURRENCY_CHANGED_KEY}
+# Облако включается только через /ai/cloud: с правами администратора и подтверждением
+PROTECTED_CONFIG_KEYS = {ACTIVE_MODEL_KEY, LOCAL_CURRENCY_DEFAULT_KEY, LOCAL_CURRENCY_CHANGED_KEY, *CLOUD_SETTING_KEYS}
 
 class InstructionItem(BaseModel):
     id: Optional[str] = None

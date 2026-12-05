@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from app.api.routes import data, analytics, ai, models, voice, settings, auth, sessions, users
+from app.api.routes import data, analytics, ai, cloud, models, voice, settings, auth, sessions, users
 from app.core.dependencies import get_current_user, get_current_admin
 
 api_router = APIRouter()
@@ -15,6 +15,8 @@ api_router.include_router(analytics.router, dependencies=[Depends(get_current_us
 api_router.include_router(ai.router, dependencies=[Depends(get_current_user)])
 # Просмотр — любому пользователю, скачивание и переключение — только администратору (внутри роутера)
 api_router.include_router(models.router, dependencies=[Depends(get_current_user)])
+# Облачные модели: смотреть — любому (видно, что вопросы уходят в облако), менять — администратору
+api_router.include_router(cloud.router, dependencies=[Depends(get_current_user)])
 api_router.include_router(sessions.router, dependencies=[Depends(get_current_user)])
 
 # Voice routes - synthesize_stream has its own token validation

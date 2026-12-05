@@ -8,6 +8,9 @@ export interface ModelStatusResponse {
   available_models?: string[];
   error?: string;
   hint?: string;
+  /** cloud — отвечает облачный провайдер, вопросы и данные уходят ему */
+  mode?: 'local' | 'cloud';
+  provider?: string;
 }
 
 export const aiApi = {

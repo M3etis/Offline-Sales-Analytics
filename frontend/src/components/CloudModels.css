@@ -1,0 +1,84 @@
+.cloud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.cloud__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.cloud__note {
+  font-size: var(--text-13);
+  line-height: var(--leading-13);
+  color: var(--text-secondary);
+}
+
+.cloud__provider {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+
+.cloud__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cloud__title {
+  font-weight: 500;
+}
+
+.cloud__desc {
+  font-size: var(--text-13);
+  line-height: var(--leading-13);
+  color: var(--text-secondary);
+}
+
+.cloud__code {
+  font-family: var(--font-mono);
+  font-size: var(--text-12);
+  word-break: break-word;
+}
+
+.cloud__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.cloud__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cloud__row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cloud__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-text);
+}
+
+.cloud__link svg {
+  width: 12px;
+  height: 12px;
+}
+
+.cloud__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

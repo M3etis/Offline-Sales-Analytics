@@ -537,6 +537,183 @@ def growth_answer(rows: list[dict]) -> str:
     return text
 
 
+# ── Ответ шаблоном ────────────────────────────────────────────────────────────
+# Числа, порядок и изменения считает код; модель на «быстром» пути только пересказывала их —
+# 5–10 секунд на вопрос. Для однозначных расчётов текст собирается здесь. Режим «подробно»,
+# «почему» и открытые вопросы (сводка, рекомендации) по-прежнему пишет модель.
+
+#: Расчёты, ответ на которые однозначен и собирается из строк
+_TEMPLATE_KINDS = {"totals", "breakdown", "compare", "customers_overview", "churned_customers"}
+#: Вопрос просит рассуждения, а не цифры — пишет модель
+_OPEN_QUESTION_RE = re.compile(r"почему|объясни|проанализ|подробн|рекомендац|вывод|оцени|совет|"
+                               r"как\s+(?:увелич|повыс|улучш|исправ)|что\s+делать")
+#: Денежные показатели: к ним дописывается валюта
+_MONEY_KEYS = {"revenue", "profit", "avg_check", "revenue_per_customer", "revenue_per_day"}
+_ROW_LIMIT = 20
+
+
+def _label(key: str) -> str:
+    from app.domain.ai.question_parser import METRIC_LABELS
+
+    # «маржинальность, %» → «маржинальность»: значение и так с «%»
+    label = METRIC_LABELS.get(key) or KEY_LABELS.get(key) or key.replace("_", " ")
+    return re.sub(r",\s*%$", "", label)
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _val(key: str, v, currency: str, values: list | None = None) -> str:
+    text = format_value(v, kind_of(key, values if values is not None else [v]))
+    return f"{text} {currency}" if currency and key in _MONEY_KEYS and _is_num(v) else text
+
+
+def _when(plan: router_mod.Plan, data_range: tuple) -> str:
+    period = plan.kwargs.get("period")
+    if period:
+        return f"за {period.label}"
+    start, end = data_range
+    return f"за всё время ({start:%d.%m.%Y}–{end:%d.%m.%Y})" if start and end else "за всё время"
+
+
+def _filters_text(filters: dict | None) -> str:
+    vals = [", ".join(map(str, v)) for v in (filters or {}).values() if v]
+    return f" ({'; '.join(vals)})" if vals else ""
+
+
+def _totals_text(plan, rows, currency, data_range) -> str | None:
+    if len(rows) != 1:
+        return None
+    r = rows[0]
+    keys = [k for k in plan.show_metrics if k in r] or [k for k, v in r.items() if _is_num(v)]
+    if not keys:
+        return None
+    where = f"{_when(plan, data_range)}{_filters_text(plan.kwargs.get('filters'))}"
+    if len(keys) == 1:
+        k = keys[0]
+        return f"{_cap(_label(k))} {where} — {_val(k, r.get(k), currency)}."
+    lines = [f"- {_label(k)} — {_val(k, r.get(k), currency)}" for k in keys]
+    return f"Показатели {where}:\n" + "\n".join(lines)
+
+
+def _breakdown_text(question, plan, rows, value_key, note, currency, data_range) -> str | None:
+    labels = [k for k, v in rows[0].items() if isinstance(v, str)]
+    if len(labels) != 1 or not value_key:
+        return None  # два измерения — пусть пересказывает модель
+    lk = labels[0]
+    asc = plan.kwargs.get("ascending", False)
+    nums = [r.get(value_key) for r in rows]
+    extra = [m for m in plan.show_metrics if m != value_key and m in rows[0]]
+    share_key = f"{value_key}_share_pct" if f"{value_key}_share_pct" in rows[0] else (
+        "revenue_share_pct" if value_key == "revenue" and "revenue_share_pct" in rows[0] else None)
+    head = (f"{_cap(_label(value_key))} в разрезе «{_label(lk)}» "
+            f"{_when(plan, data_range)}{_filters_text(plan.kwargs.get('filters'))}, "
+            f"{'от меньшего к большему' if asc else 'от большего к меньшему'}:")
+    lines = []
+    for i, r in enumerate(rows[:_ROW_LIMIT], 1):
+        line = f"{i}. {r[lk]} — {_val(value_key, r.get(value_key), currency, nums)}"
+        if share_key and r.get(share_key) is not None:
+            line += f" ({format_value(r[share_key], 'pct')})"
+        if extra:
+            line += "; " + "; ".join(f"{_label(m)} — {_val(m, r.get(m), currency, [x.get(m) for x in rows])}"
+                                     for m in extra)
+        lines.append(line)
+    if len(rows) > _ROW_LIMIT:
+        lines.append(f"… и ещё {len(rows) - _ROW_LIMIT} — полный список в таблице.")
+    parts = []
+    if _SUPERLATIVE_RE.search(question.lower()):
+        vals = [r for r in rows if _is_num(r.get(value_key))]
+        if vals:
+            best = (min if asc else max)(vals, key=lambda r: r[value_key])
+            parts.append(f"{'Меньше всего' if asc else 'Больше всего'} — {best[lk]}: "
+                         f"{_val(value_key, best[value_key], currency, nums)}.")
+    parts.append(head + "\n" + "\n".join(lines))
+    # Отношение двух групп и число групп — уже посчитаны в пояснении расчёта
+    m = re.search(r"«[^»]+» больше «[^»]+» по показателю[^.]*?раза \(на [^)]*\)\.", note or "")
+    if m:
+        parts.append(m.group(0))
+    m = re.search(r"Всего групп: (\d+)", note or "")
+    if m:
+        parts.append(f"Показаны первые {len(rows)} из {m.group(1)}.")
+    return "\n\n".join(parts)
+
+
+def _compare_text(plan, rows, note, currency) -> str | None:
+    if len(rows) != 2 or not all("period" in r for r in rows):
+        return None
+    a, b = rows
+    main = plan.value_key or "revenue"
+    keys = [k for k in dict.fromkeys([main, "revenue", "profit", "orders", "avg_check", "margin_pct"]) if k in a]
+    lines = []
+    for k in keys:
+        va, vb = a.get(k), b.get(k)
+        line = f"- {_label(k)}: {_val(k, va, currency, [va, vb])} → {_val(k, vb, currency, [va, vb])}"
+        if _is_num(va) and _is_num(vb) and va:
+            if k == "margin_pct":
+                line += f" ({_pct(float(vb) - float(va)).replace(' %', ' п.п.')})"
+            else:
+                line += f" ({_pct((float(vb) - float(va)) * 100.0 / abs(float(va)))})"
+        lines.append(line)
+    text = f"«{a['period']}» → «{b['period']}»{_filters_text(plan.kwargs.get('filters'))}:\n" + "\n".join(lines)
+    if "ВНИМАНИЕ" in (note or ""):
+        text += "\n\nПериоды покрыты данными не полностью — суммы напрямую сравнивать некорректно."
+        m = re.search(r"Корректнее сравнивать среднедневную выручку:[^.]*?\)\.", note)
+        if m:
+            text += " " + m.group(0)
+    return text
+
+
+def _customers_text(question, plan, rows, note, currency, data_range) -> str | None:
+    if len(rows) != 1:
+        return None
+    r = rows[0]
+    ql = question.lower()
+    n = r.get("customers")
+    lead = ""
+    if re.search(r"один\s+раз|разов", ql) and r.get("one_time_customers") is not None:
+        lead = f"Купили только один раз: {_val('one_time_customers', r['one_time_customers'], '')} из {n} клиентов."
+    elif r.get("repeat_customers") is not None:
+        lead = (f"Повторных клиентов: {_val('repeat_customers', r['repeat_customers'], '')} из {n} "
+                f"({format_value(r.get('repeat_share_pct'), 'pct')}).")
+    rest = [f"- {_label(k)} — {_val(k, v, currency)}" for k, v in r.items()
+            if _is_num(v) and k not in ("customers", "repeat_customers", "repeat_share_pct")]
+    defs = " ".join(re.findall(r"Повторный клиент — [^.]*\.|Отток — [^()]*\([\d.]+\)\.", note or ""))
+    return "\n\n".join(p for p in (lead, f"Всего клиентов {_when(plan, data_range)}: {n}.\n" + "\n".join(rest), defs) if p)
+
+
+def plan_answer(question: str, plan: router_mod.Plan, rows: list[dict], value_key: str | None, note: str,
+                currency: str, data_range: tuple = (None, None)) -> str | None:
+    """Текст ответа без модели для однозначного расчёта или None — тогда текст пишет модель."""
+    if plan.kind not in _TEMPLATE_KINDS or plan.extended or _OPEN_QUESTION_RE.search(question.lower()):
+        return None
+    if not rows or not isinstance(rows[0], dict):
+        return None
+    if plan.kind == "totals":
+        return _totals_text(plan, rows, currency, data_range)
+    if plan.kind == "breakdown":
+        return _breakdown_text(question, plan, rows, value_key, note, currency, data_range)
+    if plan.kind == "compare":
+        return _compare_text(plan, rows, note, currency)
+    if plan.kind == "customers_overview":
+        return _customers_text(question, plan, rows, note, currency, data_range)
+    if plan.kind == "churned_customers" and (note or "").startswith("ОТВЕТ НА ВОПРОС: "):
+        return _cap(note.replace("ОТВЕТ НА ВОПРОС: ", "", 1))
+    return None
+
+
+def ready_answer(prep: Prepared, extended: bool = False) -> str | None:
+    """Ответ без генерации: готовый (уточнение, ошибка, одно число) или шаблон однозначного расчёта.
+
+    В режиме «подробно» шаблон не используется — развёрнутый текст пишет модель.
+    """
+    if prep.answer is not None:
+        return prep.answer
+    if not extended and prep.extra.get("template"):
+        return prep.extra["template"]
+    return None
+
+
 def _prev_user_question(history_rows: list[tuple] | None) -> Optional[str]:
     for role, content in reversed(history_rows or []):
         if role == "user" and content:
@@ -911,6 +1088,15 @@ async def prepare(question: str, contextual_question: str, db_conn, dataset_id: 
                           ollama_client, few_shot_history)
     if "source_columns" not in prep.extra:
         prep.extra["source_columns"] = _known_columns(db_conn, analytics_svc.get_group_datasets(db_conn, dataset_id), None)
+    make_template = prep.extra.pop("_template", None)
+    if make_template:
+        try:
+            template = make_template(answer_currency(prep, db_conn))
+        except Exception as e:  # noqa: BLE001 — любой сбой шаблона: текст напишет модель
+            logger.warning(f"Template answer failed, model will write the text: {e}")
+            template = None
+        if template:
+            prep.extra["template"] = template
     return prep
 
 
@@ -919,8 +1105,8 @@ async def _prepare(question: str, contextual_question: str, db_conn, dataset_id:
                    ollama_client=None, few_shot_history: list[dict] | None = None) -> Prepared:
     status = status or _noop
     if ollama_client is None:
-        from app.services.llm import ollama_client as _client
-        ollama_client = _client
+        from app.services.llm import get_llm
+        ollama_client = get_llm(db_conn)
     question = question.strip()
 
     await status("Анализирую запрос...")
@@ -1003,9 +1189,13 @@ async def _prepare(question: str, contextual_question: str, db_conn, dataset_id:
                 return Prepared(intent=plan.intent, data=rows, note=note, chart_type=chart,
                                 chart_value_key=value_key, answer=growth_answer(rows),
                                 extra={"plan": plan.kind})
+            data_range = (ctx.data_start, ctx.data_end)
             return Prepared(intent=plan.intent, data=rows, note=note, chart_type=chart,
                             chart_value_key=value_key, extended=plan.extended,
-                            extra={"plan": plan.kind, "direct": direct, "ranking": ranking},
+                            extra={"plan": plan.kind, "direct": direct, "ranking": ranking,
+                                   # Валюта известна только после source_columns — шаблон собирает prepare()
+                                   "_template": lambda cur: plan_answer(question, plan, rows, value_key, note, cur,
+                                                                        data_range)},
                             prompt_rows=_select_columns(rows, plan.show_metrics, value_key),
                             summary_question=concrete_question(question, plan))
 
@@ -1122,6 +1312,8 @@ def _note_numbers(note: str) -> list[float]:
 
 def template_answer(prep: Prepared) -> str:
     """Ответ без модели — по пояснению и данным. Крайний случай, когда модель дважды ушла в китайский."""
+    if prep.extra.get("template"):
+        return prep.extra["template"]
     note = prep.note or ""
     direct = prep.extra.get("direct") or ""
     if direct:

@@ -8,7 +8,7 @@ import os
 
 from app.core.config import settings
 from app.core.dependencies import get_db
-from app.services.llm import process_question, ollama_client
+from app.services.llm import process_question, ollama_client, get_llm
 from app.schemas.models import AskRequest, AskResponse
 
 logger = logging.getLogger(__name__)
@@ -17,9 +17,16 @@ router = APIRouter(prefix="/ai", tags=["ai"])
 
 
 @router.get("/ollama-status")
-async def ollama_status():
-    """Check Ollama availability and model status."""
-    return await ollama_client.check_health()
+async def ollama_status(db_conn=Depends(get_db)):
+    """Статус модели ассистента: локальной (Ollama) или включённого облачного провайдера.
+
+    Облачного провайдера не опрашиваем: статус проверяется раз в 30 секунд, а каждый запрос к нему платный.
+    """
+    llm = get_llm(db_conn)
+    if llm.is_cloud:
+        return {"status": "ok", "mode": "cloud", "model_available": True, "model": llm.model or llm.provider.title,
+                "provider": llm.provider.title}
+    return {**await ollama_client.check_health(), "mode": "local"}
 
 
 def _log_query(request: AskRequest, result: dict) -> None:

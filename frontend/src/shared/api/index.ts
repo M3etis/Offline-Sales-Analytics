@@ -11,6 +11,7 @@ export * from './data.api';
 export * from './analytics.api';
 export * from './ai.api';
 export * from './models.api';
+export * from './cloud.api';
 export * from './sessions.api';
 export * from './voice.api';
 export * from './settings.api';

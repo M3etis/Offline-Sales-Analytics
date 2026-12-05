@@ -135,7 +135,7 @@
 .ui-segmented__item.is-selected {
   background: var(--surface-card);
   color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
+  box-shadow: 0 0 0 1px var(--border-control);
 }
 
 .ui-segmented--sm .ui-segmented__item {
@@ -175,7 +175,7 @@
 .ui-chip.is-on {
   color: var(--text-primary);
   background: var(--surface-active);
-  border-color: var(--hairline-strong);
+  border-color: var(--border-control);
 }
 
 .ui-chip.is-on svg {
@@ -211,4 +211,35 @@
 .ui-checkbox__description {
   font-size: var(--text-12);
   color: var(--text-muted);
+}
+
+/* Тумблер: тот же чекбокс, другой вид */
+.ui-checkbox--switch {
+  align-items: center;
+}
+
+.ui-checkbox--switch input[type="checkbox"] {
+  width: 32px;
+  height: 18px;
+  margin-top: 0;
+  place-content: center start;
+  padding: 0 2px;
+  border-radius: 999px;
+}
+
+.ui-checkbox--switch input[type="checkbox"]::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  clip-path: none;
+  transform: none;
+  background: var(--text-muted);
+  transition:
+    transform var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.ui-checkbox--switch input[type="checkbox"]:checked::before {
+  transform: translateX(14px);
+  background: var(--on-accent);
 }

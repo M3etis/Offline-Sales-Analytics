@@ -177,7 +177,7 @@
   display: flex;
   flex-direction: column;
   background: var(--surface-card);
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid var(--border-control);
   border-radius: var(--radius-xl);
   transition:
     border-color var(--dur-fast) var(--ease),
@@ -185,8 +185,8 @@
 }
 
 .chat__composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent), transparent 40%);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-soft);
 }
 
 .chat__textarea,

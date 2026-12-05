@@ -69,6 +69,14 @@
   background: var(--fill-strong-hover);
 }
 
+/* Главная кнопка, отключённая полупрозрачностью, выглядела выцветшей («Войти» до ввода логина) */
+.ui-btn--primary:disabled {
+  opacity: 1;
+  background: var(--fill-disabled);
+  color: var(--on-disabled);
+  box-shadow: none;
+}
+
 .ui-btn--accent {
   background: var(--accent);
   color: var(--on-accent);
@@ -200,6 +208,12 @@
 .ui-icon-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.ui-icon-btn--primary:disabled {
+  opacity: 1;
+  background: var(--fill-disabled);
+  color: var(--on-disabled);
 }
 
 .ui-spinner {
