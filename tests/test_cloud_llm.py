@@ -49,6 +49,11 @@ class CloudRoutesTest(unittest.TestCase):
         self.assertNotIn("sk-secret", self.client.get("/api/v1/ai/cloud", headers=USER).text)
         self.assertNotIn("sk-secret", self.client.get("/api/v1/settings/config", headers=USER).text)
 
+    def test_overview_lists_models_to_choose_from(self):
+        data = self.client.get("/api/v1/ai/cloud", headers=USER).json()
+        self.assertEqual(self._provider(data, "claude_code")["models"], ["sonnet", "opus", "haiku"])
+        self.assertEqual(self._provider(data, "openai")["models"], [])
+
     def test_enable_requires_admin_consent_and_config(self):
         self.client.put("/api/v1/ai/cloud/providers/openai", json={"api_key": "sk-secret-1234567890", "model": "m1"}, headers=ADMIN)
         self.assertEqual(self.client.post("/api/v1/ai/cloud/enable", json={"provider": "openai", "consent": True},
@@ -261,6 +266,10 @@ class CliClientTest(unittest.TestCase):
         self.assertIn("--strict-mcp-config", args)
         self.assertIn("--no-session-persistence", args)
         self.assertEqual(args[args.index("--system-prompt") + 1], "схема")
+
+    def test_claude_code_offers_model_aliases(self):
+        self.assertEqual(asyncio.run(self._client().list_models()), ["sonnet", "opus", "haiku"])
+        self.assertEqual(asyncio.run(self._client("codex", "").list_models()), [])
 
     def test_cursor_never_forces_file_edits(self):
         args, _ = self._client("cursor", "")._command("/bin/agent", "s", "q", "/tmp/x")

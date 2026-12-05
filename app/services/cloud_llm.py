@@ -59,13 +59,17 @@ class Provider:
     #: промпт с данными получила бы любая программа с таким именем
     binary_marker: str = ""
     install_hint: str = ""
+    #: Модели на выбор в настройках, когда провайдер сам список не отдаёт (у программ по подписке его нет)
+    models: tuple[str, ...] = field(default_factory=tuple)
 
 
 PROVIDERS: tuple[Provider, ...] = (
     # Подписки: программа провайдера уже авторизована на этом компьютере, ключ не нужен
     Provider("claude_code", "Claude (подписка, Claude Code)", "cli", default_model="sonnet",
              binaries=("claude",), install_hint="npm install -g @anthropic-ai/claude-code, затем claude и вход в аккаунт",
-             note="Использует вход в Claude Code на этом компьютере. Модель: sonnet, opus, haiku или полное имя."),
+             # Псевдонимы Claude Code: всегда ведут на последнюю версию модели
+             models=("sonnet", "opus", "haiku"),
+             note="Использует вход в Claude Code на этом компьютере."),
     Provider("cursor", "Cursor (подписка, Cursor CLI)", "cli",
              binaries=("cursor-agent", "agent"), binary_marker="cursor",
              install_hint="curl https://cursor.com/install -fsS | bash, затем agent login",
@@ -261,7 +265,7 @@ class CloudClient(SqlGenerationMixin):
         yield await self.generate(prompt, system=system, num_predict=num_predict)
 
     async def list_models(self) -> list[str]:
-        return []
+        return list(self.provider.models)
 
     async def close(self) -> None:
         return None
