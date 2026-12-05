@@ -389,7 +389,8 @@ class SqlPathTest(unittest.TestCase):
     def test_leaders_only_question_answered_by_code(self):
         sql = ("SELECT category, manager, ROUND(SUM(profit), 2) AS profit FROM {t} WHERE status = 'completed' "
                "GROUP BY category, manager ORDER BY category, profit DESC")
-        prep = self.prepare(ScriptedLLM(sql), "Какой менеджер дал наибольшую прибыль в каждой категории?")
+        # Без условия вопрос считает готовый расчёт group_top; «по завершённым заказам» отбирает строки SQL
+        prep = self.prepare(ScriptedLLM(sql), "Какой менеджер дал наибольшую прибыль в каждой категории по завершённым заказам?")
         answer = pipeline.ready_answer(prep)
         self.assertIsNotNone(answer)
         self.assertIn("Менеджер с наибольшим показателем «прибыль» в каждой группе «категория» (статус: completed)",

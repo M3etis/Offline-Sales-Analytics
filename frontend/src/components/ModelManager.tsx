@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { modelsApi } from '../shared/api/models.api';
 import { apiErrorMessage } from '../shared/api/errors';
 import type { CatalogModel, Hardware, ModelFit, ModelsOverview, PullState } from '../shared/api/models.api';
-import { refreshModelStatus } from '../shared/hooks/useModelStatus';
+import { refreshModelStatus, useModelStatus } from '../shared/hooks/useModelStatus';
 import { useAuth } from '../shared/providers/AuthContext';
 import { useConfirm } from '../shared/providers/ConfirmContext';
 import { Alert, Badge, Button, ErrorState, Panel, Skeleton, StatusDot } from '../shared/ui';
@@ -121,6 +121,8 @@ function PullProgress({ pull, title }: { pull: PullState; title: string }) {
 export default function ModelManager() {
   const { isAdmin } = useAuth();
   const confirm = useConfirm();
+  // Пока включено облако, выбранная локальная модель не отвечает — «Используется» ей не ставим
+  const cloud = useModelStatus().mode === 'cloud';
   const [data, setData] = useState<ModelsOverview | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [pull, setPull] = useState<PullState | null>(null);
@@ -344,7 +346,7 @@ export default function ModelManager() {
                   <div className="models__head">
                     <span className="models__title">{m.title}</span>
                     {m.recommended && <Badge tone="accent">Рекомендуем</Badge>}
-                    {m.active && m.installed && <Badge tone="positive">Используется</Badge>}
+                    {m.active && m.installed && (cloud ? <Badge>Выбрана</Badge> : <Badge tone="positive">Используется</Badge>)}
                     {m.active && !m.installed && <Badge tone="negative">Выбрана, но не скачана</Badge>}
                     {m.installed && !m.active && <Badge>Скачана</Badge>}
                   </div>
@@ -358,6 +360,9 @@ export default function ModelManager() {
                     </span>
                   </p>
                   {m.fit !== 'fast' && !m.active && <p className="models__reason">{m.fit_reason}</p>}
+                  {cloud && m.active && m.installed && (
+                    <p className="models__reason">Сейчас отвечает облачная модель. Эта включится, когда выключите облако.</p>
+                  )}
                   {!m.installed && !m.disk_ok && (
                     <p className="models__reason models__reason--negative">
                       Недостаточно места: нужно {gb(m.size_gb)}, свободно {gb(hw.disk_free_gb ?? 0)}
@@ -377,10 +382,13 @@ export default function ModelManager() {
               <div className="models__main">
                 <div className="models__head">
                   <span className="models__title models__title--mono">{m.name}</span>
-                  {m.active && <Badge tone="positive">Используется</Badge>}
+                  {m.active && (cloud ? <Badge>Выбрана</Badge> : <Badge tone="positive">Используется</Badge>)}
                   {!m.active && <Badge>Скачана</Badge>}
                 </div>
                 <p className="models__desc">Модель не из списка рекомендуемых — качество ответов не проверялось.</p>
+                {cloud && m.active && (
+                  <p className="models__reason">Сейчас отвечает облачная модель. Эта включится, когда выключите облако.</p>
+                )}
                 <p className="models__meta">
                   <span>{gb(m.size_gb)} на диске</span>
                   {m.params && <span>{m.params} параметров</span>}

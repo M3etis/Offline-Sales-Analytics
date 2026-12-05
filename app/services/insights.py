@@ -24,6 +24,7 @@ from app.domain.ai.question_parser import (
     finish_period,
     last_full_month,
     last_full_quarter,
+    months_window,
     previous_period,
 )
 from app.services import analytics as an
@@ -332,6 +333,48 @@ def group_leaders(conn, ctx: TableCtx, group: str, item: str, metric: str, perio
     return _leader_rows(conn, ctx, parts, m, metric, where, params)
 
 
+def group_top(conn, ctx: TableCtx, group: str, item: str, metric: str = "revenue", limit: int = 1,
+              ascending: bool = False, period: Optional[Period] = None,
+              filters: Optional[dict] = None) -> tuple[list[dict], str]:
+    """Топ-N внутри каждой группы: «топ-3 товара в каждом регионе», «лучший менеджер в каждой категории».
+
+    Место — DENSE_RANK: равные значения делят место. Раньше модель писала `LIMIT 3` на весь запрос
+    (показывался один регион), а лидер «по LIMIT 1» молча выбирался из двух равных.
+    """
+    m = metric_exprs(ctx)
+    parts = [_dim_expr(ctx, d) for d in (group, item)]
+    if metric not in m or not all(parts):
+        return [], ""
+    (g_expr, g_name), (i_expr, i_name) = parts
+    where, params = _where(ctx, period, filters)
+    direction = "ASC" if ascending else "DESC"
+    additive = metric in ("revenue", "profit", "orders", "quantity")
+    rows = _run(conn, f"""
+        WITH p AS (SELECT {g_expr} AS g, {i_expr} AS i, {m[metric]} AS v FROM {ctx.table} WHERE {where} GROUP BY 1, 2),
+             r AS (SELECT *, DENSE_RANK() OVER (PARTITION BY g ORDER BY v {direction}) AS place,
+                          SUM(v) OVER (PARTITION BY g) AS g_total FROM p WHERE v IS NOT NULL)
+        SELECT g AS "{g_name}", place, i AS "{i_name}", v AS "{metric}", g_total FROM r
+        WHERE place <= {int(limit)} ORDER BY {"g_total DESC" if additive else "g"}, place, i""", params)
+    ties = []
+    for r in rows:
+        r.pop("g_total", None)
+        if isinstance(r[metric], float):
+            r[metric] = round(r[metric], 2)
+    seen: dict[tuple, list[str]] = {}
+    for r in rows:
+        seen.setdefault((r[g_name], r["place"]), []).append(str(r[i_name]))
+    for (g, place), names in seen.items():
+        if len(names) > 1:
+            ties.append(f"{g}: {place}-е место делят {', '.join(names)}")
+    label = METRIC_LABELS.get(metric, metric)
+    note = (f"Топ-{int(limit)} «{i_name}» по показателю «{label}» внутри каждой группы «{g_name}»; "
+            f"место (place) посчитано кодом, равные значения делят место.")
+    if ties:
+        note += " Ничьи: " + "; ".join(ties) + "."
+    note = " ".join(n for n in (note, _period_note(ctx, period), _filters_note(filters)) if n)
+    return rows, note
+
+
 def _leader_rows(conn, ctx: TableCtx, dim_parts: list[tuple[str, str]], m: dict[str, str], metric: str,
                  where: str, params: list) -> list[dict]:
     """[{g, leader, best, total}] — группы по убыванию итога (или значения лидера, если показатель не суммируется).
@@ -437,19 +480,32 @@ def _month_label(d: date) -> str:
     return f"{MONTH_NAMES[d.month - 1]} {d.year}"
 
 
+#: Показатели в процентах: их изменение — в процентных пунктах, а не «+12 % от 3,5 %»
+_PCT_METRICS = {"avg_discount", "margin_pct"}
+
+
 def timeline(conn, ctx: TableCtx, granularity: str = "month", period: Optional[Period] = None,
-             filters: Optional[dict] = None) -> tuple[list[dict], str]:
-    """Динамика по месяцам (неделям, дням) с изменением к предыдущему периоду."""
+             filters: Optional[dict] = None, metric: str = "revenue") -> tuple[list[dict], str]:
+    """Динамика по месяцам (кварталам, неделям, дням) с изменением к предыдущему периоду.
+
+    metric — показатель вопроса («как менялась средняя скидка по кварталам»): для него считается
+    своё изменение — change_pct или change_pp (п.п. для процентных показателей).
+    """
     if not ctx.date_expr:
         return [], ""
     m = metric_exprs(ctx)
+    if metric not in m:
+        metric = "revenue"
     keys = [k for k in ("revenue", "profit", "orders", "avg_check") if k in m]
+    if metric not in keys:
+        keys.append(metric)
+    change_key = None if metric == "revenue" else ("change_pp" if metric in _PCT_METRICS else "change_pct")
     where, params = _where(ctx, period, filters)
     trunc = f"DATE_TRUNC('{granularity}', {ctx.date_expr})"
     sql = (f"SELECT {trunc} AS p, {', '.join(f'{m[k]} AS {k}' for k in keys)} FROM {ctx.table} "
            f"WHERE {where} AND {ctx.date_expr} IS NOT NULL GROUP BY 1 ORDER BY 1")
     raw = _run(conn, sql, params)
-    rows, prev_rev, prev_label, prev_partial = [], None, None, False
+    rows, prev_rev, prev_label, prev_partial, prev_v = [], None, None, False, None
     partial = []
     # Границы, внутри которых период полный: данные И запрошенный период. «За последние 3 месяца»
     # обрезает первый месяц — раньше он шёл как полный, и следующий месяц показывал «+137,8 %»
@@ -464,6 +520,10 @@ def timeline(conn, ctx: TableCtx, granularity: str = "month", period: Optional[P
         if granularity == "month":
             label = _month_label(start)
             end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        elif granularity == "quarter":
+            label = f"{(start.month - 1) // 3 + 1} квартал {start.year}"
+            nxt = start.month + 3
+            end = date(start.year + (nxt - 1) // 12, (nxt - 1) % 12 + 1, 1) - timedelta(days=1)
         elif granularity == "week":
             end = start + timedelta(days=6)
             label = f"неделя {start:%d.%m}–{end:%d.%m.%Y}"
@@ -478,10 +538,25 @@ def timeline(conn, ctx: TableCtx, granularity: str = "month", period: Optional[P
         # У неполного периода изменение к полному соседу бессмысленно: «ноябрь −46,8 %» за 15 дней
         change = None if is_partial or prev_partial else (
             round((rev - prev_rev) * 100.0 / abs(prev_rev), 1) if prev_rev and rev is not None else None)
-        rows.append({"period": label, **r, "revenue_change_pct": change,
-                     "compared_to": prev_label if change is not None else None})
-        prev_rev, prev_label, prev_partial = rev, label, is_partial
-    notes = ["«Изменение выручки» в строке — к периоду из поля «к периоду» (предыдущий месяц)."]
+        row = {"period": label, **r, "revenue_change_pct": change}
+        v = r.get(metric)
+        if change_key:
+            comparable = not (is_partial or prev_partial) and prev_v is not None and v is not None
+            if change_key == "change_pp":
+                row[change_key] = round(v - prev_v, 2) if comparable else None
+            else:
+                row[change_key] = round((v - prev_v) * 100.0 / abs(prev_v), 1) if comparable and prev_v else None
+        row["compared_to"] = prev_label if (row.get(change_key) if change_key else change) is not None else None
+        rows.append(row)
+        prev_rev, prev_label, prev_partial, prev_v = rev, label, is_partial, v
+    step = {"quarter": "предыдущий квартал", "week": "предыдущая неделя", "day": "предыдущий день"}.get(
+        granularity, "предыдущий месяц")
+    if change_key:
+        unit = "п.п." if change_key == "change_pp" else "%"
+        notes = [f"Показатель вопроса — «{METRIC_LABELS.get(metric, metric)}»; его изменение ({change_key}, {unit}) — "
+                 f"к периоду из поля «к периоду» ({step})."]
+    else:
+        notes = [f"«Изменение выручки» в строке — к периоду из поля «к периоду» ({step})."]
     if partial:
         notes.append(f"Неполные периоды (данные покрывают не весь период, сравнивать с соседями нельзя): {', '.join(partial)}.")
     notes.append(_period_note(ctx, period))
@@ -630,12 +705,19 @@ _RETURNED_STATUSES = {"returned", "refunded", "return", "refund", "возвра�
 
 
 def returns_overview(conn, ctx: TableCtx, limit: int = 10, period: Optional[Period] = None,
-                     filters: Optional[dict] = None, dim: Optional[str] = None) -> tuple[list[dict], str]:
+                     filters: Optional[dict] = None, dim: Optional[str] = None,
+                     by_revenue: bool = False) -> tuple[list[dict], str]:
+    """by_revenue — «доля выручки возвращённых заказов»: строки сортируются по доле выручки, а не по штукам."""
     ret = ctx.col("returns")
     status = ctx.col("status")
     if not ret and not status:
         return [], ""
     where, params = _where(ctx, period, filters)
+    rev = an._num(ctx.col("revenue")) if ctx.col("revenue") else None
+    # Строка с возвратом: по колонке возвратов, а без неё — по статусу «возвращён»
+    statuses = ", ".join(f"'{x}'" for x in sorted(_RETURNED_STATUSES))
+    is_returned = (f"{an._num(ret)} > 0" if ret else
+                   f"REPLACE(TRIM(LOWER(CAST({status} AS VARCHAR))), 'ё', 'е') IN ({statuses})")
     oid = ctx.col("order_id")
     orders = _orders_expr(ctx)
     notes = []
@@ -663,21 +745,39 @@ def returns_overview(conn, ctx: TableCtx, limit: int = 10, period: Optional[Peri
         if returned:
             share = f"{returned * 100.0 / total:.1f}".replace(".", ",")
             notes.append(f"Строк со статусом «возвращён»: {returned} из {total} ({share} %).")
+    if rev:
+        res = _run(conn, f"""SELECT SUM({rev}) FILTER (WHERE {is_returned}) AS returned_revenue, SUM({rev}) AS revenue
+                    FROM {ctx.table} WHERE {where}""", params)
+        if res and res[0]["revenue"]:
+            from app.domain.ai.data_format import humanize
+            r = res[0]
+            pct = f"{(r['returned_revenue'] or 0) * 100.0 / r['revenue']:.2f}".replace(".", ",")
+            notes.append(f"Выручка строк с возвратом: {humanize(r['returned_revenue'] or 0)} из {humanize(r['revenue'])} "
+                         f"({pct} % всей выручки).")
     rows = []
     dexpr = _dim_expr(ctx, dim or "product")
-    if dexpr and ret:
+    if dexpr and (ret or (by_revenue and rev)):
         expr, name = dexpr
-        qty = an._num(ctx.col("quantity")) if ctx.col("quantity") else "1"
-        with_ret = (f"COUNT(DISTINCT {oid}) FILTER (WHERE {an._num(ret)} > 0)" if oid
-                    else f"COUNT(*) FILTER (WHERE {an._num(ret)} > 0)")
-        rows = _run(conn, f"""SELECT {expr} AS "{name}", SUM({an._num(ret)}) AS returned_units,
-                     {with_ret} AS orders_with_returns,
-                     ROUND(SUM({an._num(ret)}) * 100.0 / NULLIF(SUM({qty}), 0), 1) AS return_rate_pct
-                     FROM {ctx.table} WHERE {where} GROUP BY 1 HAVING SUM({an._num(ret)}) > 0
-                     ORDER BY returned_units DESC, orders_with_returns DESC LIMIT {int(limit)}""", params)
+        rev_cols = (f""", ROUND(SUM({rev}) FILTER (WHERE {is_returned}), 2) AS returned_revenue,
+                     ROUND(SUM({rev}) FILTER (WHERE {is_returned}) * 100.0 / NULLIF(SUM({rev}), 0), 2) AS returned_revenue_pct"""
+                    if rev else "")
+        if ret:
+            qty = an._num(ctx.col("quantity")) if ctx.col("quantity") else "1"
+            with_ret = (f"COUNT(DISTINCT {oid}) FILTER (WHERE {is_returned})" if oid
+                        else f"COUNT(*) FILTER (WHERE {is_returned})")
+            unit_cols = (f""", SUM({an._num(ret)}) AS returned_units, {with_ret} AS orders_with_returns,
+                         ROUND(SUM({an._num(ret)}) * 100.0 / NULLIF(SUM({qty}), 0), 1) AS return_rate_pct""")
+        else:
+            unit_cols = ""
+        order = ("returned_revenue_pct DESC" if by_revenue and rev
+                 else "returned_units DESC, orders_with_returns DESC")
+        rows = _run(conn, f"""SELECT {expr} AS "{name}"{unit_cols}{rev_cols}
+                     FROM {ctx.table} WHERE {where} GROUP BY 1 HAVING COUNT(*) FILTER (WHERE {is_returned}) > 0
+                     ORDER BY {order} LIMIT {int(limit)}""", params)
         label = {"product": "товары", "region": "регионы", "category": "категории", "manager": "менеджеры",
                  "channel": "каналы", "brand": "бренды", "warehouse": "склады", "customer": "клиенты"}.get(dim or "product", name)
-        notes.append(f"Таблица — {label} по числу возвращённых единиц.")
+        notes.append(f"Таблица — {label} по доле выручки строк с возвратом." if by_revenue and rev
+                     else f"Таблица — {label} по числу возвращённых единиц.")
     notes += [_period_note(ctx, period), _filters_note(filters)]
     return rows, " ".join(n for n in notes if n)
 
@@ -806,10 +906,13 @@ def _negative_rows(conn, ctx: TableCtx) -> int:
     return r[0]["n"] if r else 0
 
 
-def change_periods(ctx: TableCtx, granularity: str = "month") -> Optional[tuple[Period, Period]]:
+def change_periods(ctx: TableCtx, granularity: str = "month", months: Optional[int] = None) -> Optional[tuple[Period, Period]]:
     """Последний полный период и предыдущий; при данных за один месяц — последние полные недели."""
     if not ctx.data_end:
         return None
+    if months and months > 1:
+        cur, prev = months_window(ctx.data_end, months)
+        return (cur, prev) if not ctx.data_start or prev.start >= ctx.data_start else None
     cur = last_full_quarter(ctx.data_end) if granularity == "quarter" else last_full_month(ctx.data_end)
     prev = previous_period(cur)
     if ctx.data_start and prev.start < ctx.data_start:
@@ -821,9 +924,13 @@ def change_periods(ctx: TableCtx, granularity: str = "month") -> Optional[tuple[
 
 
 def change_by_dimension(conn, ctx: TableCtx, dim: str, granularity: str = "month",
-                        metric: str = "revenue", filters: Optional[dict] = None) -> tuple[list[dict], str]:
-    """Последний полный период против предыдущего по каждому значению разреза."""
-    periods = change_periods(ctx, granularity)
+                        metric: str = "revenue", filters: Optional[dict] = None,
+                        months: Optional[int] = None, ascending: bool = True) -> tuple[list[dict], str]:
+    """Последний полный период против предыдущего по каждому значению разреза.
+
+    months — окно в N полных месяцев против N предыдущих; ascending=False — сначала самый сильный рост.
+    """
+    periods = change_periods(ctx, granularity, months)
     if not periods:
         return [], ""
     cur, prev = periods
@@ -843,17 +950,22 @@ def change_by_dimension(conn, ctx: TableCtx, dim: str, granularity: str = "month
              b AS (SELECT {expr} AS k, {m[metric]} AS v FROM {ctx.table} WHERE {w2} GROUP BY 1)
         SELECT COALESCE(a.k, b.k) AS "{name}", b.v AS previous_value, {cur_v} AS current_value,
                ROUND(({cur_v} - b.v) * 100.0 / NULLIF(ABS(b.v), 0), 1) AS change_pct
-        FROM a FULL JOIN b ON a.k = b.k ORDER BY change_pct ASC NULLS LAST"""
+        FROM a FULL JOIN b ON a.k = b.k ORDER BY change_pct {"ASC" if ascending else "DESC"} NULLS LAST"""
     rows = _run(conn, sql, p1 + p2)
     total_rows = len(rows)
     falling = [r for r in rows if (r.get("change_pct") or 0) < 0]
+    if not ascending:
+        falling.sort(key=lambda r: r.get("change_pct") or 0)
     shown = ", ".join(str(r[name]) for r in falling[:15])
     more = f" и ещё {len(falling) - 15}" if len(falling) > 15 else ""
+    growing = [r for r in rows if (r.get("change_pct") or 0) > 0]
     gone = [str(r[name]) for r in rows if r.get("previous_value") and not r.get("current_value")]
     note = (f"Показатель «{METRIC_LABELS.get(metric, metric)}»: {cur.label} (current_value) против {prev.label} (previous_value); "
             f"оба периода полные. Снижение у: {shown + more if falling else 'нет'}."
+            + (f" Рост у: {', '.join(str(r[name]) for r in growing[:15])}." if not ascending else "")
             + (f" Без продаж в текущем периоде: {', '.join(gone[:10])}." if gone else "")
-            + (f" Всего значений: {total_rows}; в таблице — первые 100 по снижению." if total_rows > 100 else "")
+            + (f" Всего значений: {total_rows}; в таблице — первые 100 по {'снижению' if ascending else 'росту'}."
+               if total_rows > 100 else "")
             + (" " + _filters_note(filters) if filters else ""))
     # Тысячи клиентов или товаров целиком уходили в чат и в историю (мегабайты JSON) — показываем сотню
     return rows[:100], note

@@ -57,6 +57,7 @@ def _describe(db_conn, p: cloud_llm.Provider, active: str | None, enabled: bool)
         "default_base_url": p.base_url,
         "model": cfg.model,
         "default_model": p.default_model,
+        "models": list(p.models),
         "has_key": bool(cfg.api_key),
         "key_hint": cloud_llm.key_hint(cfg.api_key),
         "key_url": p.key_url or None,

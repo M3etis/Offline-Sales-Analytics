@@ -73,7 +73,6 @@ class ResidualWordsTest(unittest.TestCase):
         for q in [
             "Наценка по брендам",                 # 52: не «выручка по брендам»
             "Выручка по подразделениям",          # 53: не общая выручка
-            "Какие товары дают 80% выручки?",     # 85: не выручка по товарам
             "XYZ-анализ товаров",                 # 87
             "Продажи Ким",                        # 48: не выручка компании
             "Выручка в Караганде",                # 49: не итог по всем городам
@@ -104,9 +103,6 @@ class SlotAcceptedTest(unittest.TestCase):
         for q in [
             "Сравни март и апрель по регионам",          # 72: compare теряет разрез
             "ABC анализ клиентов по прибыли",            # 86: ABC только по выручке
-            "Динамика среднего чека по месяцам",         # 62: ряд и текст — про выручку
-            "Маржинальность по месяцам",                 # 63
-            "Динамика выручки по кварталам",             # 64: шаг — месяц
             "Выручка по годам",                          # 65
             "Почему упала выручка в октябре?",           # 95: слабые места без периода
             "Прогноз продаж на квартал",                 # 81: горизонт — один месяц
@@ -221,6 +217,17 @@ class StillRoutedTest(unittest.TestCase):
             with self.subTest(q=q):
                 p = plan_1c(q)
                 self.assertTrue(p is None or p.kind in ("totals", "customers_overview"), p)
+
+    def test_product_group_is_a_category(self):
+        # «Группа товаров» — категория: «товаров» в ней давало разрез «номенклатура» и ответ по товарам
+        for q in ["Выручка по группам товаров", "Выручка по товарным группам", "Топ-3 группы товаров по выручке"]:
+            with self.subTest(q=q):
+                p = plan_1c(q)
+                self.assertEqual((p.kind, p.kwargs["dims"]), ("breakdown", ["category"]))
+        p = plan_1c("Топ-2 товара в каждой группе товаров")
+        self.assertEqual((p.kind, p.kwargs["group"], p.kwargs["item"]), ("group_top", "category", "product"))
+        self.assertEqual(plan_1c("Выручка по товарам").kwargs["dims"], ["product"])
+        self.assertEqual(plan("Выручка по группам товаров").kwargs["dims"], ["category"])
 
     def test_order_number_column_is_not_a_dimension(self):
         # «номер_заказа» назван словом «заказов», но это показатель «число заказов», а не разрез по номерам

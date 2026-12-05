@@ -9,6 +9,8 @@ export interface CloudProvider {
   default_base_url: string;
   model: string;
   default_model: string;
+  /** Модели на выбор, когда провайдер сам список не отдаёт (подписки) */
+  models: string[];
   has_key: boolean;
   /** «…1234» — сам ключ сервер не отдаёт */
   key_hint: string | null;

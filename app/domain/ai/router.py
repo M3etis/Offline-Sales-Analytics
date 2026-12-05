@@ -30,6 +30,7 @@ from app.domain.ai.question_parser import (
     column_mentions,
     mentioned_dimensions,
     last_full_month,
+    months_window,
     parse_periods,
     previous_period,
 )
@@ -68,7 +69,8 @@ _RETENTION_RE = re.compile(r"повторн|больше одного раза|�
                            r"(?<![а-яё])(?:только|ровно|всего)\s+(?:один|1|одн\w*)\s+раз|(?<![а-яё])один\s+раз|разов\w+\s+(?:клиент|покуп)")
 _CHURN_RE = re.compile(r"перестал|отток|ушл\w*\s+клиент|ушедш|потерян|неактивн|давно не покуп|не возвраща")
 _PERIOD_WORDS_RE = re.compile(r"(?<![а-яё])(?:месяц|квартал|недел|год[ау]?(?![а-яё])|дн[ея]й|вчера|сегодня|20\d{2})")
-_TIMELINE_RE = re.compile(r"по месяц|помесячн|динамик|тренд|по недел|по дням|сезонн|в течение года")
+_TIMELINE_RE = re.compile(r"по месяц|помесячн|динамик|тренд|по недел|по дням|сезонн|в течение года|"
+                          r"по квартал|поквартальн|ежеквартальн|квартал\w*\s+к\s+квартал|как\s+(?:менял|изменял)")
 _COUNT_DIM_MAP = {"клиент": "customer", "покупател": "customer", "товар": "product", "продукт": "product",
                   "позици": "product", "регион": "region", "город": "region", "менеджер": "manager",
                   "сотрудник": "manager", "категори": "category", "бренд": "brand", "канал": "channel",
@@ -129,6 +131,49 @@ def _drop_modifier_dims(q: str, dims: list[str]) -> list[str]:
     if sole_ok:
         return keep
     return keep or dims
+
+
+_CHANGE_WORDS = r"вырос|(?<![а-яё])рост|прирост|(?<![а-яё])упал|снизил|сократил|просел|измен"
+_NUM_WORDS = {"дв": 2, "тр": 3, "четыр": 4, "пят": 5, "шест": 6, "девят": 9, "двенадц": 12}
+
+
+def _last_months(q: str) -> Optional[int]:
+    """«за последние 3 месяца», «последних трёх месяцев» → 3; один месяц — обычный «последний полный месяц»."""
+    m = re.search(r"последни\w*\s+(\d{1,2}|[а-яё]+)\s+месяц", q)
+    if not m:
+        return None
+    word = m.group(1)
+    n = int(word) if word.isdigit() else next((v for k, v in _NUM_WORDS.items() if word.startswith(k)), None)
+    return n if n and 2 <= n <= 12 else None
+
+
+#: Значения статуса «возврат» в данных: слово вопроса про возвраты, а не фильтр
+_RETURN_VALUE_RE = re.compile(r"(?:return|refund|возврат|возвращ)\w*(?:\s+товара)?")
+
+
+def _window_in_data(months: int, data_start: Optional[date], data_end: Optional[date]) -> bool:
+    """Оба окна по N полных месяцев лежат в данных; иначе готовый расчёт пуст — вопрос пишет SQL."""
+    return bool(data_end) and (not data_start or months_window(data_end, months)[1].start >= data_start)
+
+
+def _group_top_plan(q: str, dims: list[str], metric: Optional[str], limit: Optional[int], asc: bool,
+                    period, filters) -> Optional[Plan]:
+    """Группа — разрез сразу после «каждом/каждой», позиция — второй разрез вопроса."""
+    from app.domain.ai.question_parser import DIMENSION_PATTERNS, without_product_group
+
+    # «в каждой группе товаров» — группа одним словом «категория»
+    m = re.search(r"(?<![а-яё])кажд\w*\s+([a-zа-яё]+)", without_product_group(q))
+    if not m or len(dims) != 2 or not (limit or _SUPERLATIVE_RE.search(q) or re.search(r"(?<![а-яё])топ", q)):
+        return None
+    pats = dict(DIMENSION_PATTERNS)
+    group = next((d for d in dims if pats.get(d) and pats[d].search(m.group(1))), None)
+    if not group:
+        return None
+    item = next(d for d in dims if d != group)
+    metric = metric or "revenue"
+    return Plan("group_top", "top", {"group": group, "item": item, "metric": metric, "limit": limit or 1,
+                                     "ascending": asc, "period": period, "filters": filters},
+                None, metric)
 
 
 def route(question: str, roles: dict[str, str], values: dict[str, list[str]],
@@ -270,7 +315,8 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     # ── Особые вопросы ───────────────────────────────────────────────────────
     if re.search(r"прогноз|спрогноз|предскаж|ожидаем\w*\s+выручк|что будет", q):
         return Plan("forecast", "forecast", {}, "bar", "revenue")
-    if re.search(r"\babc\b|\bавс\b|abc-|парето", q):
+    # «Какие товары дают 80 % выручки» — то же Парето, только без слова: класс A в ABC — первые 80 %
+    if re.search(r"\babc\b|\bавс\b|abc-|парето|(?<![\d,.])80\s*(?:%|процент)\w*\s+(?:всей\s+|общ\w+\s+)?(?:выручк|продаж|оборот)", q):
         dim = dims[0] if dims else "product"
         return Plan("abc", "top", {"dim": dim, "period": period, "filters": fl}, "bar", "revenue")
     # Клиентские вопросы — раньше возвратов: «возвращаемость клиентов» — не возвраты товара
@@ -279,8 +325,17 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     if "customer" in roles and _RETENTION_RE.search(q):
         return Plan("customers_overview", "sql", {"period": period, "filters": fl}, None, None)
     if RETURNS_RE.search(q) and not re.search(r"статус", q):
-        return Plan("returns_overview", "sql", {"period": period, "filters": fl, "dim": dims[0] if dims else None},
-                    "bar", "returned_units")
+        # «Доля выручки возвращённых заказов» — сумма в деньгах, а не возвращённые штуки
+        by_revenue = "revenue" in roles and bool(re.search(r"выручк|сумм|деньг|оборот", q))
+        # Статус «Возврат» в данных совпадает со словом вопроса: фильтр по нему оставил бы только возвраты — 100 %
+        status = roles.get("status")
+        if fl and status in fl:
+            kept = [v for v in fl[status] if not _RETURN_VALUE_RE.fullmatch(str(v).strip().lower())]
+            fl = {k: v for k, v in fl.items() if k != status} | ({status: kept} if kept else {})
+            fl = fl or None
+        return Plan("returns_overview", "sql", {"period": period, "filters": fl, "dim": dims[0] if dims else None,
+                                                "by_revenue": by_revenue},
+                    "bar", "returned_revenue_pct" if by_revenue else "returned_units")
     if re.search(r"скидк", q) and re.search(r"влия|эффект|зависи|связ|окупа", q):
         return Plan("discount_effect", "sql", {"period": period, "filters": fl}, "bar", "margin_pct",
                     show_metrics=["orders", "avg_check", "margin_pct"])
@@ -290,14 +345,35 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     if re.search(r"сводк|резюме|обзор|итоги\b|общ\w+ картин|рекомендац|как увеличить|как повысить|что улучшить|для руководства|точки роста", q):
         return Plan("summary_pack", "summary", {}, "pie", "revenue",
                     extended=bool(re.search(r"рекомендац|как увеличить|как повысить|что улучшить|точки роста", q)))
-    # «падают» — но не «попадают в топ»
-    if re.search(r"(?<![а-яё])пада|упал|снижа|сниз|просед|просадк|падени|аномал|слаб\w*\s+мест|проблемн|отстающ", q):
+    # «падают» — но не «попадают в топ»; «упал» — но не «покупали»
+    if re.search(r"(?<![а-яё])(?:пада|упал)|снижа|сниз|просед|просадк|падени|аномал|слаб\w*\s+мест|проблемн|отстающ", q):
         if dims:
             gran = "quarter" if "квартал" in q else "month"
-            return Plan("change_by_dimension", "drop",
-                        {"dim": dims[0], "granularity": gran, "metric": metric or "revenue", "filters": fl},
-                        "bar", "change_pct")
+            kwargs = {"dim": dims[0], "granularity": gran, "metric": metric or "revenue", "filters": fl}
+            window = _last_months(q)
+            if window:
+                if not _window_in_data(window, data_start, data_end):
+                    return None
+                kwargs["months"] = window  # «упали за последние 2 месяца» — окно, а не один месяц
+            return Plan("change_by_dimension", "drop", kwargs, "bar", "change_pct")
         return Plan("weak_spots", "drop", {}, "bar", "value")
+
+    # «Какой бренд вырос сильнее всего за последние 3 месяца» — N полных месяцев против N предыдущих по разрезу
+    window = _last_months(q)
+    if window and len(dims) == 1 and not groups and re.search(_CHANGE_WORDS, q):
+        if not _window_in_data(window, data_start, data_end):
+            return None
+        growth = bool(re.search(r"вырос|(?<![а-яё])рост|прирост|лучш", q))
+        return Plan("change_by_dimension", "comparison",
+                    {"dim": dims[0], "granularity": "month", "metric": metric or "revenue", "filters": fl,
+                     "months": window, "ascending": not growth}, "bar", "change_pct")
+
+    # «Топ-3 товара в каждом регионе», «лучший менеджер в каждой категории» — лидеры внутри групп
+    # Разрезы — до чистки определений: в «самый продаваемый товар в каждом регионе» товар — позиция, а не определение
+    raw_dims = [d for d in detect_dimensions(q, roles) if d in roles]
+    top_in_groups = _group_top_plan(q, dims if len(dims) == 2 else raw_dims, metric, limit, asc, period, fl)
+    if top_in_groups:
+        return top_in_groups
 
     if is_complex(q):
         return None
@@ -328,9 +404,16 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     if _TIMELINE_RE.search(q) and group_dims:
         return None  # «динамика продаж по категориям»: ряд по каждой категории — это SQL, а не итог за всё время
     if _TIMELINE_RE.search(q) and not group_dims:
-        gran = "week" if "недел" in q else "day" if "по дням" in q else "month"
-        return Plan("timeline", "chart", {"granularity": gran, "period": period, "filters": filters or None},
-                    "line", "revenue", show_metrics=list(dict.fromkeys(["revenue", "revenue_change_pct"] + metrics_all)))
+        gran = "week" if "недел" in q else "day" if "по дням" in q else "quarter" if "квартал" in q else "month"
+        m = metric or "revenue"
+        kwargs = {"granularity": gran, "period": period, "filters": filters or None}
+        if m == "revenue":
+            shown = list(dict.fromkeys(["revenue", "revenue_change_pct"] + metrics_all))
+        else:
+            # «Как менялась средняя скидка по кварталам» — ряд того показателя, о котором спросили
+            kwargs["metric"] = m
+            shown = [m, "change_pp" if m in ("avg_discount", "margin_pct") else "change_pct"]
+        return Plan("timeline", "chart", kwargs, "line", m, show_metrics=shown)
 
     # ── Подсчёт уникальных: «сколько клиентов», «сколько товаров» ───────────
     m = _COUNT_DIM_RE.search(q)
@@ -372,7 +455,13 @@ _MEANING_WORDS: list[tuple[re.Pattern, frozenset[str]]] = [
     (re.compile(r"накопит|нарастающ|скользящ"), frozenset()),
     (re.compile(r"(?<![а-яё])нов(?:ый|ая|ое|ые|ых|ым|ыми|ого|ому|ую|ичк\w*)(?![а-яё])"), frozenset()),
     (re.compile(r"вместе|совместн|в\s+одном\s+(?:чеке|заказе)"), frozenset()),
+    # Пересечение, а не перечисление: «и в Алматы, и в Астане» — купившие в обоих городах
+    (re.compile(r"(?<![а-яё])и\s+(?:в|во|на|у|через)\s+[^\s,]+,?\s+и\s+(?:в|во|на|у|через)\s|(?<![а-яё])в\s+об[ое]их|"
+                r"одновременно|и\s+там,?\s+и\s+там"), frozenset()),
     (re.compile(r"нетто|брутто|ндс"), frozenset()),
+    # «По крупным заказам» — порог не задан, отбор строк пишет SQL; иначе условие терялось
+    (re.compile(r"(?:(?:крупн|мелк|небольш|маленьк|дорог|дешёв|дешев)\w*|больш(?:ой|ая|ое|ие|их|им|ими))\s+(?:заказ|сделк|чек|покуп)"),
+     frozenset()),
     # Удельные показатели: «в день», «на магазин», «на одного клиента»
     (re.compile(r"(?<![а-яё])(?:в|на)\s+(?:один\s+|одну\s+)?(?:день|сутки|недел[юя]|месяц|год)(?![а-яё])"),
      frozenset({"forecast"})),
@@ -404,7 +493,7 @@ _ACCEPTS: dict[str, frozenset[str]] = {
     "totals": frozenset({"period", "filters", "metric", "dims"}),
     "breakdown": frozenset({"period", "filters", "metric", "dims", "limit"}),
     "compare": frozenset({"periods", "filters", "metric"}),
-    "timeline": frozenset({"period", "filters"}),
+    "timeline": frozenset({"period", "filters", "metric"}),
     "forecast": frozenset(),
     "abc": frozenset({"period", "filters", "dims"}),
     "churned_customers": frozenset({"filters", "dims"}),
@@ -415,11 +504,12 @@ _ACCEPTS: dict[str, frozenset[str]] = {
     "summary_pack": frozenset({"metric"}),
     "change_by_dimension": frozenset({"dims", "filters", "metric"}),
     "weak_spots": frozenset({"metric"}),
+    "group_top": frozenset({"period", "filters", "metric", "dims", "limit"}),
 }
 #: Расчёты, где показатель задан самим расчётом: «прибыль» в вопросе меняла бы ответ, а не уточняла его
 _REVENUE_ONLY = {"timeline", "abc", "forecast"}
 #: Общие расчёты: для них проверяется и остаток слов вопроса
-_GENERIC = {"totals", "breakdown", "compare", "timeline"}
+_GENERIC = {"totals", "breakdown", "compare", "timeline", "group_top"}
 
 _SUPERLATIVE_RE = re.compile(r"сам\w+|больше\s+(?:всего|всех)|меньше\s+(?:всего|всех)|лучш|худш|наибол|наимен|лидер|"
                              r"аутсайдер|максимальн|минимальн")
@@ -531,7 +621,8 @@ def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], val
             pass
         elif "period" not in accepts:
             # «Какие категории падают в последнем квартале» — шаг расчёта, а не потерянный период
-            if not (kind == "change_by_dimension" and len(periods) == 1 and re.search(r"последн\w*\s+(?:квартал|месяц)", q)):
+            if not (kind == "change_by_dimension" and len(periods) == 1
+                    and (plan.kwargs.get("months") or re.search(r"последн\w*\s+(?:квартал|месяц)", q))):
                 gaps.append("период")
         elif len(periods) > 1:
             gaps.append("два периода")
@@ -540,7 +631,9 @@ def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], val
     if parsed["dropped_filters"]:
         gaps.append("значение как фильтр")  # «Сколько товаров в категории Часы» — без фильтра считался весь ассортимент
     metric = parsed["metric"]
-    if metric and metric != "revenue" and ("metric" not in accepts or kind in _REVENUE_ONLY):
+    # Динамика считает и другой показатель, если план его взял («как менялась скидка»); «рост прибыли м/м» — нет
+    own_metric = kind == "timeline" and plan.kwargs.get("metric") == metric
+    if metric and metric != "revenue" and ("metric" not in accepts or kind in _REVENUE_ONLY) and not own_metric:
         gaps.append(f"показатель {metric}")
     if parsed["limit"] and "limit" not in accepts:
         gaps.append("лимит")
@@ -550,13 +643,14 @@ def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], val
     if kind in ("compare", "timeline", "forecast", "summary_pack", "weak_spots", "discount_effect") and \
             (group_dims or parsed["groups"]):
         gaps.append("разрез")
-    if re.search(r"(?<![а-яё])кажд", q) and (parsed["limit"] or _SUPERLATIVE_RE.search(q)):
+    if kind != "group_top" and re.search(r"(?<![а-яё])кажд", q) and (parsed["limit"] or _SUPERLATIVE_RE.search(q)):
         gaps.append("в каждой группе")  # «Топ-3 товара в каждой категории» — лидеры внутри групп, а не общий топ
     if kind in ("totals", "compare") and _SUPERLATIVE_RE.search(q) and not EXTREME_RE.search(q):
         gaps.append("лидер без разреза")  # «Кто продал больше всех» — не общий итог
     if kind == "totals" and _SHARE_RE.search(q):
         gaps.append("доля")  # «Какую долю занимает Алматы» — итог по фильтру без доли
-    if kind != "change_by_dimension" and _STEP_UNSUPPORTED_RE.search(q):
+    step_q = re.sub(r"\w*квартал\w*", " ", q) if kind == "timeline" and plan.kwargs.get("granularity") == "quarter" else q
+    if kind != "change_by_dimension" and _STEP_UNSUPPORTED_RE.search(step_q):
         gaps.append("шаг")
     if kind == "weak_spots" and re.search(r"успешн|рост|всплеск|выше", q):
         gaps.append("рост")  # слабые места ищут просадки, а спросили про всплески

@@ -10,6 +10,9 @@ import { useConfirm } from '../shared/providers/ConfirmContext';
 import { Alert, Badge, Button, Checkbox, ErrorState, Field, Input, Panel, Select, Skeleton } from '../shared/ui';
 import './CloudModels.css';
 
+/** Значение пункта «Другая модель…» в списке моделей */
+const CUSTOM_MODEL = '__custom__';
+
 interface Draft {
   apiKey: string;
   baseUrl: string;
@@ -37,6 +40,8 @@ export default function CloudModels() {
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState<Draft>({ apiKey: '', baseUrl: '', model: '' });
   const [models, setModels] = useState<string[]>([]);
+  // «Другая модель…» — ввести название вручную вместо выбора из списка
+  const [customModel, setCustomModel] = useState(false);
   const [busy, setBusy] = useState<'save' | 'test' | 'models' | 'toggle' | null>(null);
 
   const provider = useMemo(() => data?.providers.find((p) => p.id === selected), [data, selected]);
@@ -68,6 +73,7 @@ export default function CloudModels() {
   }, [selected, savedBaseUrl, savedModel]);
   useEffect(() => {
     setModels([]);
+    setCustomModel(false);
   }, [selected]);
 
   const dirty =
@@ -127,6 +133,28 @@ export default function CloudModels() {
       else toast.success(`Моделей: ${list.length}. Выберите в поле «Модель»`);
     } catch (e) {
       toast.error(apiErrorMessage(e, 'Не удалось получить список моделей'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Выбор из списка. У подписки других полей нет, поэтому модель сохраняется сразу */
+  const onPickModel = async (value: string) => {
+    if (!provider) return;
+    if (value === CUSTOM_MODEL) {
+      setCustomModel(true);
+      return;
+    }
+    setDraft((d) => ({ ...d, model: value }));
+    if (provider.kind !== 'cli') return;
+    setBusy('save');
+    try {
+      apply(await cloudApi.update(provider.id, { model: value }));
+      toast.success(value ? `Модель: ${value}` : 'Модель по умолчанию в программе');
+      refreshModelStatus();
+    } catch (e) {
+      toast.error(apiErrorMessage(e, 'Не удалось сменить модель'));
+      setDraft((d) => ({ ...d, model: provider.model }));
     } finally {
       setBusy(null);
     }
@@ -217,7 +245,12 @@ export default function CloudModels() {
   };
   const canEdit = isAdmin;
   const isCli = provider.kind === 'cli';
-  const modelListId = `cloud-models-${provider.id}`;
+  // Список: загруженный у провайдера по кнопке «Список», иначе варианты из каталога (подписки)
+  const choices = models.length ? models : provider.models;
+  const modelOptions = draft.model && !choices.includes(draft.model) ? [draft.model, ...choices] : choices;
+  const pickModel = choices.length > 0 && !customModel;
+  // Пустое значение сервер заменяет моделью по умолчанию: отдельный пункт нужен, только если её нет
+  const emptyLabel = provider.default_model ? null : isCli ? 'По умолчанию в программе' : 'Выберите модель';
 
   const toggle = (
     <Checkbox
@@ -303,25 +336,45 @@ export default function CloudModels() {
               </Field>
             )}
 
-            <Field label="Модель" hint={isCli ? 'Можно оставить пустым — возьмётся модель по умолчанию в программе' : undefined}>
+            <Field
+              label="Модель"
+              hint={isCli && !pickModel ? 'Можно оставить пустым — возьмётся модель по умолчанию в программе' : undefined}
+            >
               {(id, describedBy) => (
                 <div className="cloud__row">
-                  <Input
-                    id={id}
-                    aria-describedby={describedBy}
-                    list={models.length ? modelListId : undefined}
-                    spellCheck={false}
-                    disabled={!canEdit}
-                    placeholder={provider.default_model || (isCli ? 'по умолчанию' : 'Название модели')}
-                    value={draft.model}
-                    onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
-                  />
-                  {models.length > 0 && (
-                    <datalist id={modelListId}>
-                      {models.map((m) => (
-                        <option key={m} value={m} />
+                  {pickModel ? (
+                    <Select
+                      id={id}
+                      className="cloud__model"
+                      aria-describedby={describedBy}
+                      disabled={!canEdit || busy === 'save'}
+                      value={draft.model}
+                      onChange={(e) => onPickModel(e.target.value)}
+                    >
+                      {emptyLabel && <option value="">{emptyLabel}</option>}
+                      {modelOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
                       ))}
-                    </datalist>
+                      <option value={CUSTOM_MODEL}>Другая модель…</option>
+                    </Select>
+                  ) : (
+                    <Input
+                      id={id}
+                      className="cloud__model"
+                      aria-describedby={describedBy}
+                      spellCheck={false}
+                      disabled={!canEdit}
+                      placeholder={provider.default_model || (isCli ? 'по умолчанию' : 'Название модели')}
+                      value={draft.model}
+                      onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
+                    />
+                  )}
+                  {customModel && choices.length > 0 && (
+                    <Button size="sm" variant="ghost" icon={<List />} onClick={() => setCustomModel(false)}>
+                      Из списка
+                    </Button>
                   )}
                   {!isCli && canEdit && (
                     <Button
@@ -358,7 +411,7 @@ export default function CloudModels() {
 
           {canEdit && (
             <div className="cloud__actions">
-              {!isCli && (
+              {(!isCli || dirty) && (
                 <Button size="sm" variant="secondary" loading={busy === 'save'} disabled={!dirty || busy !== null} onClick={onSave}>
                   Сохранить
                 </Button>

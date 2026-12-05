@@ -60,7 +60,7 @@
   gap: var(--space-2);
 }
 
-.cloud__row > input {
+.cloud__model {
   flex: 1;
   min-width: 0;
 }

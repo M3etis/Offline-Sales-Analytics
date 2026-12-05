@@ -31,9 +31,10 @@ KEY_LABELS = {
     "repeat_share_pct": "доля повторных клиентов, %", "one_time_customers": "клиентов с одной покупкой",
     "orders_per_customer": "заказов на клиента", "revenue_per_customer": "выручка на клиента",
     "churned_customers": "клиентов в оттоке", "revenue_change_pct": "изменение выручки к пред. периоду, %",
-    "change_pct": "изменение, %", "previous_value": "предыдущий период", "current_value": "текущий период",
+    "change_pct": "изменение, %", "change_pp": "изменение, п.п.", "previous_value": "предыдущий период", "current_value": "текущий период",
     "cumulative_share_pct": "накопленная доля, %", "abc_class": "класс ABC", "returned_units": "возвращено, шт.",
     "orders_with_returns": "заказов с возвратом", "return_rate_pct": "доля возвратов, %",
+    "returned_revenue": "выручка строк с возвратом", "returned_revenue_pct": "доля выручки с возвратом, %",
     "days_without_purchase": "дней без покупок", "last_purchase": "последняя покупка",
     "discount_range": "скидка, %", "period": "период", "weekday": "день недели", "type": "тип",
     "profit_share_pct": "доля прибыли, %", "orders_share_pct": "доля заказов, %", "quantity_share_pct": "доля в штуках, %",
@@ -100,14 +101,15 @@ def kind_of(key: str, values: list[Any]) -> str:
         nums = [x for x in values if _is_number(x)]
         if nums and all(float(x).is_integer() for x in nums):
             return "id"
+    # Скидка — раньше «средних»: avg_discount попадал в plain, и в ответе было «средняя скидка: 3,58» без %
+    if "discount" in k or "скидк" in k:
+        nums = [float(x) for x in values if _is_number(x)]
+        return "pct" if nums and max(nums) <= 100 else "money"
     if _FRACTION_RE.search(k) and not _PCT_RE.search(k):
         return "money" if any(w in k for w in ("revenue", "amount", "sum", "check", "чек", "выруч", "сумм")) else "plain"
     if "_per_" in k:
         # «заказов на клиента» — дробное среднее, а не счётчик: 2,37 нельзя округлять до 2
         return "money" if any(w in k for w in ("revenue", "amount", "sum")) else "plain"
-    if "discount" in k or "скидк" in k:
-        nums = [float(x) for x in values if _is_number(x)]
-        return "pct" if nums and max(nums) <= 100 else "money"
     if _COUNT_RE.search(k):
         return "count"
     nums = [float(x) for x in values if _is_number(x)]
