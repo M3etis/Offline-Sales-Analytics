@@ -119,8 +119,15 @@ class SlotAcceptedTest(unittest.TestCase):
         # 46: «категории» делало колонку разрезом, и значение «Часы» выбрасывалось — число товаров без фильтра
         p = plan("Сколько товаров в категории Часы?")
         self.assertTrue(p is None or p.kwargs.get("filters") == {"category": ["Часы"]}, p)
+        for q in ["Выручка в категории Часы", "Топ-5 товаров в категории Часы"]:
+            with self.subTest(q=q):
+                p = plan(q)
+                self.assertTrue(p is None or p.kwargs.get("filters") == {"category": ["Часы"]}, p)
+        p = plan_1c("Продажи по типу оплаты Карта")
+        self.assertTrue(p is None or p.kwargs.get("filters") == {"тип_оплаты": ["Карта"]}, p)
         # «по типу оплаты»: «оплат» есть и в имени колонки, и в значении — это разрез, а не фильтр
         self.assertEqual(plan_1c("Продажи по типу оплаты").kind, "breakdown")
+        self.assertEqual(plan_1c("Выручка по типам оплаты").kind, "breakdown")
 
 
 class StillRoutedTest(unittest.TestCase):
@@ -203,6 +210,10 @@ class StillRoutedTest(unittest.TestCase):
         self.assertEqual(plan_1c("Выручка по городам за июль").kind, "breakdown")
         p = plan_1c("ABC по контрагентам")                                                  # 59: в 1С клиент — контрагент
         self.assertEqual((p.kind, p.kwargs["dim"]), ("abc", "customer"))
+        for q in ["Сколько контрагентов?", "Сколько контрагентов купили в июле?"]:
+            with self.subTest(q=q):
+                p = plan_1c(q)
+                self.assertTrue(p is None or p.kind in ("totals", "customers_overview"), p)
 
     def test_order_number_column_is_not_a_dimension(self):
         # «номер_заказа» назван словом «заказов», но это показатель «число заказов», а не разрез по номерам

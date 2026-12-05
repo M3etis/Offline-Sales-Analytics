@@ -128,6 +128,36 @@ class ProcessQuestionTemplateTest(unittest.TestCase):
         self.assertEqual(res["answer"], prep.extra["template"])
         self.assertFalse(res.get("error"))
 
+    def test_websocket_path_answers_without_model(self):
+        # Потоковый путь — тот, где пользователь ждал текст модели ~12 с после готовых чисел
+        from app.core.dependencies import db_manager
+        from app.services import streaming
+
+        db_manager.init_db()
+        conn = db_manager.get_connection()
+        sent = []
+
+        async def ws_send(msg):
+            sent.append(msg)
+
+        async def no_stream(*a, **k):
+            raise AssertionError("модель не должна вызываться")
+            yield  # pragma: no cover
+
+        prep = prep_for("Топ-5 менеджеров по выручке за октябрь")
+
+        async def go():
+            with mock.patch.object(streaming.pipeline, "prepare", mock.AsyncMock(return_value=prep)), \
+                 mock.patch.object(streaming.ollama_client, "generate_stream", no_stream):
+                return await streaming.process_question_streaming(
+                    ws_send=ws_send, cancel_event=asyncio.Event(), clarification_queue=asyncio.Queue(),
+                    question=f"Топ-5 менеджеров по выручке за октябрь {uuid.uuid4()}", db_conn=conn,
+                )
+        res = asyncio.run(go())
+        self.assertEqual(res["answer"], prep.extra["template"])
+        self.assertFalse(any(m.get("type") == "token" for m in sent))
+        self.assertTrue(any(m.get("type") == "result" for m in sent))
+
 
 if __name__ == "__main__":
     unittest.main()

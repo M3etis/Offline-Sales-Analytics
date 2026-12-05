@@ -60,7 +60,7 @@ _ELLIPTIC_START_RE = re.compile(r"^\s*(по|за|в|во|на|среди|у|из
 _COUNT_DIM_RE = re.compile(
     r"сколько\s+(?:(?:у\s+нас|всего|уникальн\w+|разн\w+|различн\w+|активн\w+|нов\w+)\s+)*"
     r"(клиент|покупател|товар|продукт|позици|регион|город|менеджер|сотрудник|категори|бренд|канал|склад|магазин|"
-    r"торгов\w+\s+точ|sku|артикул)"
+    r"торгов\w+\s+точ|sku|артикул|контрагент)"
 )
 #: Возвраты товара — но не «возвращаемость клиентов» и не «клиенты не возвращаются»
 RETURNS_RE = re.compile(r"возврат|возвращ[её]нн|(?<!не )возвраща(?:ют|ли|ет|ются|лись|ло)(?![а-яё])")
@@ -72,7 +72,8 @@ _TIMELINE_RE = re.compile(r"по месяц|помесячн|динамик|тр
 _COUNT_DIM_MAP = {"клиент": "customer", "покупател": "customer", "товар": "product", "продукт": "product",
                   "позици": "product", "регион": "region", "город": "region", "менеджер": "manager",
                   "сотрудник": "manager", "категори": "category", "бренд": "brand", "канал": "channel",
-                  "склад": "warehouse", "магазин": "warehouse", "sku": "product", "артикул": "product"}
+                  "склад": "warehouse", "магазин": "warehouse", "sku": "product", "артикул": "product",
+                  "контрагент": "customer"}
 
 
 _DIM_LABELS = {"category": "категория", "region": "регион / город", "manager": "менеджер", "channel": "канал продаж",
@@ -80,6 +81,16 @@ _DIM_LABELS = {"category": "категория", "region": "регион / го�
                "product": "товар", "weekday": "дата"}
 _METRIC_LABELS_REQ = {"profit": "прибыль", "margin_pct": "прибыль (для маржинальности)", "quantity": "количество",
                       "avg_discount": "скидка"}
+
+
+def _names_column(token: str, col: str, roles: dict[str, str]) -> bool:
+    """Слово вопроса называет саму колонку: «оплата» — «тип_оплаты», «категории» — роль category."""
+    from app.domain.ai.column_roles import column_stems
+    from app.domain.ai.question_parser import DIMENSION_PATTERNS
+
+    if any(roles.get(d) == col and pat.search(token) for d, pat in DIMENSION_PATTERNS):
+        return True
+    return any(token.startswith(st) for st in column_stems(col))
 
 
 def _is_elliptic(q: str) -> bool:
@@ -217,7 +228,11 @@ def _route(question: str, roles: dict[str, str], values: dict[str, list[str]],
     dim_cols = {roles.get(d, d) for d in dims} | set(extra_cols)
     # «Продажи по типам оплаты»: «оплат» есть и в имени колонки, и в значении «Онлайн-оплата» —
     # колонка-разрез не может быть ещё и фильтром, если значения не перечислены явно
-    dropped_filters = [c for c in filters if c in dim_cols and c not in multi]
+    # Значение выбрасывается как фильтр законно, только если оно узнано по слову, которое называет колонку
+    # («по типам оплаты» и значение «Онлайн-оплата»). «В категории Часы» — значение названо своим словом
+    detailed = detect_filters_detailed(q, values)
+    dropped_filters = [c for c in filters if c in dim_cols and c not in multi and c in detailed and
+                       not all(_names_column(t, c, roles) for t in detailed[c].values())]
     filters = {c: v for c, v in filters.items() if c not in dim_cols or c in multi}
     # Перечисление, узнанное по части значения («Алматы» в «Флагман Алматы, ТРЦ …»), группируем по словам
     groups = {}
@@ -517,7 +532,7 @@ def coverage_gaps(plan: Plan, parsed: dict[str, Any], roles: dict[str, str], val
             gaps.append("два периода")
     if parsed["filters"] and "filters" not in accepts:
         gaps.append("фильтр")
-    if parsed["dropped_filters"] and kind != "breakdown":
+    if parsed["dropped_filters"]:
         gaps.append("значение как фильтр")  # «Сколько товаров в категории Часы» — без фильтра считался весь ассортимент
     metric = parsed["metric"]
     if metric and metric != "revenue" and ("metric" not in accepts or kind in _REVENUE_ONLY):
