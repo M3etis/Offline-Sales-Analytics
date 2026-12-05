@@ -18,6 +18,8 @@ export default function ServicesStatus() {
   const model = useModelStatus();
   const [status, setStatus] = useState<Record<ServiceKey, State>>({ backend: 'checking', ollama: 'checking' });
   const [managerAvailable, setManagerAvailable] = useState(true);
+  // false — бэкендом управляет внешний запускатель (BACKEND_RESTART=0 у dev-сервера), перезапуск только там
+  const [backendRestart, setBackendRestart] = useState(true);
   const [restarting, setRestarting] = useState<ServiceKey | null>(null);
   // Менеджер служб хоть раз ответил — значит, он есть (dev-сервер), и сетевая ошибка временная
   const managerSeenRef = useRef(false);
@@ -30,9 +32,10 @@ export default function ServicesStatus() {
         setManagerAvailable(false);
         return;
       }
-      const data: { backend: boolean; ollama: boolean } = await res.json();
+      const data: { backend: boolean; ollama: boolean; backendRestart?: boolean } = await res.json();
       managerSeenRef.current = true;
       setManagerAvailable(true);
+      setBackendRestart(data.backendRestart !== false);
       setStatus({ backend: data.backend ? 'online' : 'offline', ollama: data.ollama ? 'online' : 'offline' });
     } catch (e) {
       console.error('Failed to fetch services status', e);
@@ -114,6 +117,11 @@ export default function ServicesStatus() {
           Службами управляет само приложение. Если что-то не отвечает, перезапустите приложение целиком.
         </Alert>
       )}
+      {managerAvailable && !backendRestart && (
+        <Alert tone="neutral" title="Сервер приложения перезапускается там, где запущен">
+          Им управляет внешний запускатель (конфигурация в .claude/launch.json). Перезапуск отсюда оставил бы порт занятым.
+        </Alert>
+      )}
       <Panel padding="none">
         <ul className="services__list">
           {rows.map(({ key, name, detail, icon: Icon, state }) => (
@@ -129,7 +137,7 @@ export default function ServicesStatus() {
                 <StatusDot tone={STATE_TONE[state]} />
                 {STATE_TEXT[state]}
               </span>
-              {managerAvailable && (
+              {managerAvailable && (key !== 'backend' || backendRestart) && (
                 <Button size="sm" icon={<RefreshCw className={restarting === key ? 'services__spin' : undefined} />} onClick={() => handleRestart(key)} disabled={restarting === key}>
                   {restarting === key ? 'Перезапуск' : state === 'offline' ? 'Запустить' : 'Перезапустить'}
                 </Button>
