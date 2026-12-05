@@ -40,7 +40,9 @@ METRIC_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("avg_discount", re.compile(r"скидк")),
     ("profit", re.compile(r"прибыл|заработ")),
     ("orders", re.compile(r"заказ|транзакц|покупок|чеков")),
-    ("quantity", re.compile(r"штук|единиц|продано|продаваем|популярн|количеств\w+\s+(товар|продаж|прода)")),
+    # «по количеству» без «заказов» — штуки: «топ товаров по количеству» сортировался по выручке
+    ("quantity", re.compile(r"штук|единиц|продано|продаваем|популярн|количеств\w+\s+(товар|продаж|прода)|"
+                            r"по\s+количеству(?!\s+(?:заказ|чек|транзакц|покуп|клиент|покупател))")),
     ("revenue", re.compile(r"выручк|продаж|продал|оборот|доход|сумм\w* покуп|потратил")),
 ]
 
@@ -137,22 +139,31 @@ def detect_metrics(q: str) -> list[str]:
     return sorted(hits, key=hits.get)
 
 
-_WORD_NUMBERS = {"три": 3, "пять": 5, "десять": 10, "двадцать": 20}
+_WORD_NUMBERS = {"два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8,
+                 "девять": 9, "десять": 10, "двадцать": 20}
+_NUM = r"(\d{1,3}|" + "|".join(_WORD_NUMBERS) + r")(?![a-zа-яё\d])"
+#: «5 клиентов», «три региона» — число перед словом разреза
+_LIMIT_NOUN = r"(?:товар|продукт|позици|клиент|покупател|менеджер|продавц|сотрудник|регион|город|категори|бренд|канал|склад|магазин|точ)"
+LIMIT_RES = [
+    re.compile(r"топ[\s\-–—]*" + _NUM + r"(?![.,]\d)"),
+    re.compile(r"(?<![a-zа-яё\d.,])" + _NUM + r"\s+(?:сам\w+\s+)?(?:лучш|худш|сам|крупн|популярн|продаваем|прибыльн|ведущ)"),
+    # «Какие 5 клиентов купили больше всего» — но не «за 3 квартал» и не «в 2 магазинах» без признака рейтинга
+    re.compile(r"(?:как\w+|покажи|выведи|назови|перечисли|первы\w+)\s+" + _NUM + r"\s+" + _LIMIT_NOUN),
+]
 
 
 def detect_limit(q: str) -> Optional[int]:
     q = q.lower()
-    m = re.search(r"топ[\s\-–—]*(\d{1,3})", q) or re.search(r"\b(\d{1,3})\s+(лучш|худш|сам|крупн|популярн|продаваем)", q)
-    if m:
-        return int(m.group(1))
-    m = re.search(r"топ[\s\-–—]*(три|пять|десять|двадцать)", q)
-    if m:
-        return _WORD_NUMBERS[m.group(1)]
+    for rx in LIMIT_RES:
+        m = rx.search(q)
+        if m:
+            g = m.group(1)
+            return int(g) if g.isdigit() else _WORD_NUMBERS[g]
     return None
 
 
 def detect_ascending(q: str) -> bool:
-    return bool(re.search(r"худш|наимен(?!ован)|меньше всего|аутсайдер|слаб|отста|самы\w*\s+(низк|мал)", q.lower()))
+    return bool(re.search(r"худш|наимен(?!ован)|меньше всего|аутсайдер|антирейтинг|слаб|отста|самы\w*\s+(низк|мал)", q.lower()))
 
 
 def _value_tokens(value: str) -> list[str]:
@@ -383,6 +394,41 @@ def previous_period(p: Period) -> Period:
 
 def parse_periods(q: str, data_start: date, data_end: date) -> list[Period]:
     """Периоды, названные в вопросе, в порядке упоминания."""
+    found, _ = _parse_periods(q, data_start, data_end)
+    return [_finish(p, data_start, data_end) for _, p in found]
+
+
+def period_spans(q: str, data_start: date, data_end: date) -> list[tuple[int, int]]:
+    """Куски вопроса (в нижнем регистре), из которых построены периоды."""
+    return _parse_periods(q, data_start, data_end)[1]
+
+
+#: Слова и формы, говорящие о периоде. Если такое слово есть, а период из него не построен,
+#: готовый расчёт ответил бы за другой период (обычно за все данные) — это хуже, чем SQL-путь
+_PERIOD_WORD_RE = re.compile(
+    r"(?<![a-zа-яё0-9])(?:месяц\w*|квартал\w*|полугод\w*|полгода|недел\w*|год(?:а|у|ом|ы|ов)?|дн(?:я|ей|ям|и)|день|"
+    r"сутк\w*|вчера|сегодня|позавчера|зим\w*|весн\w*|лет(?:о|а|ом|у)|осен\w*|сезон\w*|выходн\w*|будн\w*|"
+    r"начал[аеоу]?|конц[аеу]?|половин\w*|кв|h[12]|ytd|mtd|qtd|\d{1,2}[./]\d{4}|20\d{2}[-/.]\d{1,2})(?![a-zа-яё0-9])")
+#: Слова шага и разреза по времени — не период: «по месяцам», «месяц к месяцу», «по дням недели»
+_STEP_WORDS_RE = re.compile(
+    r"по\s+(?:месяц|недел|дням|дн[яе]|квартал|год|полугод|сезон|час)\w*|помесячн\w*|понедельн\w*|ежемесячн\w*|"
+    r"месяц\w*\s+к\s+месяц\w*|квартал\w*\s+к\s+квартал\w*|недел\w*\s+к\s+недел\w*|в\s+течение\s+года|"
+    r"дн\w*\s+недел\w*|день\s+недел\w*|в\s+как\w+\s+(?:месяц|день|квартал|недел|год)\w*(?:\s+недел\w*)?|"
+    r"месяц\w*\s+(?:был|была|было|были)|сколько\s+(?:дней|месяцев|недель)|"
+    r"(?:следующ|будущ|ближайш)\w*\s+(?:месяц|квартал|год|недел|полугод)\w*")
+
+
+def unparsed_period_words(q: str, data_start: date, data_end: date) -> list[str]:
+    """Слова периода, из которых период не построен: «за полугодие», «за зиму», «с начала года».
+
+    Пустой список — все названные периоды разобраны (или их нет)."""
+    ql = q.lower()
+    spans = period_spans(ql, data_start, data_end) + [m.span() for m in _STEP_WORDS_RE.finditer(ql)]
+    return [m.group(0) for m in _PERIOD_WORD_RE.finditer(ql)
+            if not any(s < m.end() and m.start() < e for s, e in spans)]
+
+
+def _parse_periods(q: str, data_start: date, data_end: date) -> tuple[list[tuple[int, Period]], list[tuple[int, int]]]:
     ql = q.lower()
     found: list[tuple[int, Period]] = []
     spans: list[tuple[int, int]] = []
@@ -491,7 +537,12 @@ def parse_periods(q: str, data_start: date, data_end: date) -> list[Period]:
 
     found.sort(key=lambda x: x[0])
     found = _merge_ranges(ql, found, spans)
-    return [_finish(p, data_start, data_end) for _, p in found]
+    # «2026 года», «3 квартал 2025 г.» — слово «год» после периода относится к нему
+    spans = [(s, e + len(m.group(0)) if (m := _YEAR_TAIL_RE.match(ql, e)) else e) for s, e in spans]
+    return found, spans
+
+
+_YEAR_TAIL_RE = re.compile(r"\s*(?:-?(?:й|го|м|ом)\s+)?(?:год\w*|гг?\.?)(?![а-яё])")
 
 
 def _merge_ranges(ql: str, found: list[tuple[int, Period]], spans: list[tuple[int, int]]) -> list[tuple[int, Period]]:

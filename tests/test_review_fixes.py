@@ -55,7 +55,9 @@ class RoutingFixesTest(unittest.TestCase):
         self.assertEqual((p.kind, p.kwargs["dims"], p.kwargs["metric"]), ("breakdown", ["region"], "profit"))
 
     def test_count_of_dimension_needs_count_words(self):
-        self.assertNotEqual(plan("Сколько заработал менеджер Омаров?").kwargs.get("count_dims"), ["manager"])
+        # «Омаров» конвейер находит в данных (resolve_entities) и передаёт как extra_filters
+        self.assertNotEqual(plan("Сколько заработал менеджер Омаров?", extra={"manager": ["Омаров Т."]})
+                            .kwargs.get("count_dims"), ["manager"])
         self.assertIsNone(plan("Сколько продано товаров?").kwargs.get("count_dims"))
         self.assertEqual(plan("Сколько уникальных клиентов?").kwargs.get("count_dims"), ["customer"])
 
