@@ -36,7 +36,9 @@ from app.domain.ai.response_builder import (
     normalize_currency,
 )
 from app.domain.ai.sql_examples import build_definitions, build_examples, select_examples
-from app.domain.ai.sql_utils import fix_current_date, fix_filter_values, fix_unknown_column, remap_table_names
+from app.domain.ai.sql_utils import (
+    fix_current_date, fix_filter_values, fix_unknown_column, remap_table_names, unknown_column,
+)
 from app.services import analytics as analytics_svc
 from app.services import insights
 from app.services.currency import get_local_currency
@@ -515,6 +517,17 @@ def _question_values(ctx: Optional[insights.TableCtx], question: str) -> dict[st
         return {}
 
 
+def pooled_complaint(col: str, groups: dict[str, list]) -> str:
+    """Текст для исправления SQL: вопрос сравнивает группы значений, а запрос сложил их вместе."""
+    def literal(v) -> str:
+        return "'" + str(v).replace("'", "''") + "'"
+
+    cases = " ".join(f"WHEN {col} IN ({', '.join(map(literal, vals))}) THEN {literal(name)}" for name, vals in groups.items())
+    return (f"Запрос выполнился, но не отвечает на вопрос: вопрос сравнивает {', '.join(groups)}, а запрос складывает их "
+            f"в одну сумму. Добавь в SELECT и GROUP BY выражение CASE {cases} END AS группа, чтобы у каждой группы были "
+            f"свои строки. Остальные условия, показатели и разрезы сохрани.")
+
+
 def ignored_note(ignored: list[tuple[str, list]]) -> str:
     cols = "; ".join(f"{_label(col)} ({', '.join(map(_fmt_value, vals))})" for col, vals in ignored)
     return (f"Запрос не учёл значения из вопроса — {cols}: строки посчитаны без этого условия. Скажи об этом "
@@ -736,7 +749,9 @@ def _select_tables(db_conn, group: list[dict], question: str):
     выгрузки 1С) — она путала листы и колонки, и ни один такой запрос не выполнялся.
     """
     from app.domain.ai.column_roles import column_stems, infer_roles, tokens
-    from app.domain.ai.question_parser import _stem, _value_tokens, column_mentions, detect_filters_detailed
+    from app.domain.ai.question_parser import (
+        EXCLUDED_RE, _stem, _value_tokens, column_mentions, detect_filters_detailed,
+    )
 
     built = []
     for gd in group:
@@ -758,6 +773,9 @@ def _select_tables(db_conn, group: list[dict], question: str):
             for t in re.split(r"[^a-zа-яё0-9]+", str(v).lower()):
                 if len(t) >= 4:
                     ql = re.sub(r"(?<![a-zа-яё])" + re.escape(_stem(t)) + r"[a-zа-яё]*", " ", ql)
+    # Исключённое из расчёта — не повод брать лист: «без учёта возвратов» добавляло к вопросу о марже
+    # лист «Возвраты»
+    ql = EXCLUDED_RE.sub(" ", ql)
     own_stems = {_stem(t) for vs in ctx.values.values() for v in vs for t in _value_tokens(str(v))}
     own_stems |= {st for c in ctx.columns for st in column_stems(c)}
 
@@ -806,9 +824,55 @@ def _select_tables(db_conn, group: list[dict], question: str):
     if not scores:
         return ctx, primary.get("id"), m, None
     best = max(scores, key=lambda x: x[0])[1]
-    # «Выручка по брендам» (бренд — в номенклатуре), «процент возвратов от продаж» — две таблицы
-    tables = [primary, best] if _SALES_Q_RE.search(question.lower()) else [best]
+    # «Выручка по брендам» (бренд — в номенклатуре), «процент возвратов от продаж» — две таблицы.
+    # Так же — показатель продаж, которого на другом листе не посчитать: «маржа за вычетом возвратов»
+    # уходила в SQL без листа продаж, и модель выдумывала колонки
+    tables = [primary, best] if _SALES_Q_RE.search(question.lower()) or _needs_primary(db_conn, ql, ctx, best) else [best]
     return None, None, None, with_related(group, tables)
+
+
+def _sheet_roles(db_conn, gd: dict) -> dict[str, str]:
+    """Роли колонок листа, который не главная таблица: по именам и типам, без статистики."""
+    from app.domain.ai.column_roles import infer_roles
+
+    try:
+        return infer_roles(db_conn.execute(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ?",
+            [gd.get("table_name")]).fetchall())
+    except Exception:
+        return {}
+
+
+def _needs_primary(db_conn, ql: str, ctx: insights.TableCtx, other: dict) -> bool:
+    """Просит ли вопрос показатель, который есть в продажах и которого нет на другом листе: маржа, прибыль."""
+    from app.domain.ai.question_parser import METRIC_REQUIRES, detect_metrics
+
+    # Только прибыль и маржа: «количество» и «скидка» у других листов свои («сколько штук на остатках»),
+    # даже когда роль колонки на них не распознана
+    if "profit" not in ctx.roles or not any(METRIC_REQUIRES.get(m) == "profit" for m in detect_metrics(ql)):
+        return False
+    return "profit" not in _sheet_roles(db_conn, other)
+
+
+def _useful_related(db_conn, ctx: insights.TableCtx, question: str, tables: list[dict]) -> list[dict]:
+    """Оставить из справочников главной таблицы те, что дают вопросу недостающее: разрез («по производителям»,
+    когда бренд — в номенклатуре) или колонку для показателя (себестоимость для прибыли).
+
+    Справочник «на всякий случай» превращал вопрос о продажах в запрос по двум таблицам с одинаковыми
+    колонками (категория, наименование) — без определений показателей и без проверки значений из вопроса.
+    """
+    from app.domain.ai.question_parser import EXCLUDED_RE, METRIC_REQUIRES, detect_metrics, unresolved_words
+
+    q = EXCLUDED_RE.sub(" ", question.lower())
+    if unresolved_words(q, ctx.values, ctx.roles, ctx.columns):
+        return tables  # неузнанное название («выручка Bally») может быть значением справочника
+    lacking = set(router_mod.missing_dimensions(q, ctx.roles, ctx.values))
+    lacking |= {METRIC_REQUIRES[m] for m in detect_metrics(q) if m in METRIC_REQUIRES} - set(ctx.roles)
+    if "profit" in lacking:
+        lacking.add("cost")
+    if "product" not in ctx.roles:
+        lacking.add("product")  # в продажах только артикул: «сколько продано курток» — название в справочнике
+    return [t for t in tables if t.get("table_name") == ctx.table or lacking & set(_sheet_roles(db_conn, t))]
 
 
 _SALES_NAME_RE = re.compile(r"продаж|реализац|выручк|sales|orders|заказ|чек|транзакц")
@@ -841,12 +905,16 @@ def with_related(group: list[dict], tables: list[dict], limit: int = 3) -> list[
     except Exception:
         rels = []
     out = list(tables)
-    names = {t.get("name") for t in out}
+    asked = {t.get("name") for t in out}
+    names = set(asked)
     for r in rels:
-        for a, b in ((r.get("from_table"), r.get("to_table")), (r.get("to_table"), r.get("from_table"))):
+        for a, b, forward in ((r.get("from_table"), r.get("to_table"), True), (r.get("to_table"), r.get("from_table"), False)):
             if len(out) >= limit:
                 return out
-            if a in names and b not in names:
+            # К справочнику его таблицы-«факты» добавляем, только если он спрошен один: Продажи → Номенклатура →
+            # Остатки приводило в вопрос о марже и в «выручку по брендам» лист остатков со своими
+            # «категорией» и «себестоимостью»
+            if a in names and b not in names and (forward or asked == {a}):
                 gd = next((g for g in group if g.get("name") == b), None)
                 if gd:
                     out.append(gd)
@@ -1182,9 +1250,9 @@ def ready_answer(prep: Prepared, extended: bool = False) -> str | None:
     В режиме «подробно» шаблон не используется — развёрнутый текст пишет модель.
     """
     if prep.answer is not None:
-        return prep.answer
+        return _with_absent(prep.answer, prep)
     if not extended and prep.extra.get("template"):
-        return prep.extra["template"]
+        return _with_absent(prep.extra["template"], prep)
     return None
 
 
@@ -1229,6 +1297,151 @@ def _values_ctx(conn, gd: dict, ctx: Optional[insights.TableCtx], table_name: Op
         return None
     return insights.TableCtx(table=table, roles={}, columns=list(types), col_types=types,
                              values=insights.categorical_values(conn, table, types))
+
+
+#: Разрезы «где продано»: город часто записан в названии торговой точки, а точка — в канале. Если есть
+#: хоть один из них, остальные не считаем отсутствующими — модель отберёт по подстроке
+_PLACE_ROLES = ("region", "warehouse", "channel")
+
+
+def _absent_concepts(question: str, ctxs: list[Optional[insights.TableCtx]]) -> list[str]:
+    """Чего вопрос просит, а ни в одной таблице запроса нет: «менеджер», «статус заказа»."""
+    from app.domain.ai.column_roles import infer_roles
+
+    if not ctxs or any(c is None for c in ctxs):
+        return []
+    roles: dict[str, str] = {}
+    values: dict[str, list] = {}
+    for c in ctxs:
+        for role, col in (c.roles or infer_roles(list(c.col_types.items()))).items():
+            roles.setdefault(role, col)
+        for col, vals in c.values.items():
+            values.setdefault(col, vals)
+    place = next((roles[r] for r in _PLACE_ROLES if r in roles), None)
+    if place:
+        roles = {**{r: place for r in _PLACE_ROLES}, **roles}
+    try:
+        return router_mod.absent_concepts(question, roles, values)
+    except Exception as e:  # noqa: BLE001 — проверка необязательна
+        logger.warning(f"Absent concepts check failed: {e}")
+        return []
+
+
+def _quoted(names: list[str]) -> str:
+    return ", ".join(f"«{n}»" for n in names)
+
+
+def absent_rule(absent: list[str]) -> str:
+    """Правило для модели, пишущей SQL: чего в таблицах нет и что с этим делать."""
+    return (f"\n\nВ этих таблицах НЕТ колонок для: {_quoted(absent)}. Не подменяй их другими колонками, даже похожими "
+            f"по смыслу, и не придумывай новых. Если без них в вопросе остаётся, что посчитать, — посчитай это, "
+            f"не добавляя для них ни колонок, ни условий.")
+
+
+def absent_note(absent: list[str]) -> str:
+    return (f"В данных нет колонки для: {_quoted(absent)}. Не называй их и не выдавай за них другие колонки — "
+            f"об этом пользователю уже сказано отдельной строкой.")
+
+
+def absent_lead(absent: list[str], answered: bool = True) -> str:
+    """Строка для пользователя: ответ неполный, и почему."""
+    lead = f"В данных нет колонки для: {_quoted(absent)}"
+    return f"{lead} — эта часть вопроса не учтена, ответ дан по остальным данным." if answered else f"{lead}."
+
+
+_PART_SPLIT_RE = re.compile(r"\s*[,;]\s*|\s+(?=(?:и|а\s+также|а)\s+(?:покажи|назови|скажи|определи|выведи|укажи|какой|какая|какие|кто)"
+                            r"(?![а-яё]))", re.IGNORECASE)
+#: Часть вопроса со своим вопросом: её можно убрать целиком, не задев остальное
+_SUBQUESTION_RE = re.compile(r"(?<![а-яё])(?:какой|какая|какое|какие|каков[а-яё]*|кто|сколько|покажи|назови|скажи|определи|"
+                             r"выведи|укажи)(?![а-яё])", re.IGNORECASE)
+#: Обрывок без содержания, оставшийся от убранной части: «и покажи», «только заказы»
+_STUB_RE = re.compile(r"^(?:(?:и|а\s+также|а|только|лишь|по|среди)\s+)*(?:покажи|назови|скажи|определи|выведи|укажи|заказ[а-яё]*|"
+                      r"продаж[а-яё]*|сдел[а-яё]*|чек[а-яё]*|покуп[а-яё]*)?[\s.?!]*$", re.IGNORECASE)
+
+
+#: Перечисление разрезов: «по категориям, брендам и менеджерам»
+_ENUM_RE = re.compile(r"(?<![а-яё])(по\s+)([а-яё]+(?:(?:\s*,\s*|\s+и\s+)(?:по\s+)?[а-яё]+)+)", re.IGNORECASE)
+
+
+def answerable_part(question: str, absent: list[str]) -> Optional[str]:
+    """Вопрос без частей о том, чего в данных нет: «…, и покажи, какой менеджер дал наибольшую прибыль» —
+    без этой части. None — отделить нечего или нельзя: понятие стоит в главной части («прибыль по менеджерам»)
+    и другого разреза рядом нет.
+    """
+    from app.domain.ai.question_parser import STATUS_FILTER_RE
+
+    patterns = router_mod.concept_patterns(absent)
+    status = any(p.search("статус") for p in patterns)
+    kept, dropped = [], False
+
+    def shorter(m: re.Match) -> str:
+        # «по категориям, брендам и менеджерам» → «по категориям и брендам»: из перечисления уходит только то, чего нет
+        nonlocal dropped
+        items = re.split(r"\s*,\s*(?:по\s+)?|\s+и\s+(?:по\s+)?", m.group(2))
+        left = [w for w in items if not any(p.search(w.lower()) for p in patterns)]
+        if not left or len(left) == len(items):
+            return m.group(0)
+        dropped = True
+        return m.group(1) + (", ".join(left[:-1]) + " и " + left[-1] if len(left) > 1 else left[0])
+
+    question = _ENUM_RE.sub(shorter, question.strip())
+    for i, part in enumerate(p for p in _PART_SPLIT_RE.split(question) if p and p.strip()):
+        if status and STATUS_FILTER_RE.search(part.lower()):
+            # Условие по статусу убираем, существительное оставляем: «сколько завершённых заказов» → «сколько заказов»
+            part = re.sub(STATUS_FILTER_RE.pattern, lambda m: m.group(0)[len(m.group(1)):].lstrip(), part, flags=re.IGNORECASE)
+            dropped = True
+        if any(p.search(part.lower()) for p in patterns):
+            if i == 0 or not _SUBQUESTION_RE.search(part):
+                return None
+            dropped = True
+            continue
+        kept.append(part.strip())
+    # Обрывки («и покажи», «только заказы») — только после главной части: «Сколько заказов» обрывком не считаем
+    kept = kept[:1] + [p for p in kept[1:] if not _STUB_RE.match(p)]
+    if not dropped or not kept or len(kept[0].split()) < 2:
+        return None
+    return ", ".join(kept).rstrip(" .?!,")
+
+
+def _with_absent(text: str, prep: Prepared) -> str:
+    """Ответ с первой строкой о том, чего в данных нет. Уточнение модели и ошибка говорят об этом сами."""
+    absent = prep.extra.get("absent")
+    if not absent or not text or prep.error or not prep.data:
+        return text
+    lead = absent_lead(absent)
+    return text if text.startswith(lead) else f"{lead}\n\n{text}"
+
+
+def substitute_complaint(cols: list[str], absent: list[str]) -> str:
+    return (f"Запрос выполнился, но колонка результата {_quoted(cols)} выдаёт другую колонку за то, чего в данных нет "
+            f"({_quoted(absent)}). Убери её из SELECT, GROUP BY и ORDER BY. Остальные условия, показатели и разрезы сохрани.")
+
+
+def substitute_note(cols: list[str]) -> str:
+    return (f"Колонка {_quoted(cols)} в строках — подмена: такого в данных нет, под этим именем стоит другая колонка. "
+            f"Не называй её значения и не делай по ней выводов.")
+
+
+def _columns_text(columns: dict[str, list[str]]) -> str:
+    if len(columns) == 1:
+        return ", ".join(next(iter(columns.values())))
+    return "; ".join(f"{name}: {', '.join(cols)}" for name, cols in columns.items())
+
+
+def unknown_column_complaint(col: str, columns: dict[str, list[str]]) -> str:
+    """Дополнение к ошибке DuckDB для модели: каких колонок нет и какие есть."""
+    return (f"Колонки «{col}» в данных нет. Есть только такие колонки — {_columns_text(columns)}. Если одна из них значит "
+            f"то же самое, используй её точное имя. Другую по смыслу не подставляй и новых не придумывай: если нужного нет, "
+            f"убери это из SELECT, WHERE и GROUP BY и ответь на остальную часть вопроса.")
+
+
+def sql_failure_answer(sql: str, error: str, columns: dict[str, list[str]]) -> str:
+    """Текст для пользователя, когда запрос так и не выполнился: какого поля не нашлось и какие есть."""
+    col = unknown_column(sql, error, [c for cols in columns.values() for c in cols]) if columns else None
+    if not col:
+        return "Не получилось построить запрос к данным. Попробуйте переформулировать вопрос."
+    return (f"Не получилось построить запрос к данным: для ответа понадобилась колонка «{col.split('.')[-1]}», а её в данных нет. "
+            f"Есть колонки — {_columns_text(columns)}. Переформулируйте вопрос, опираясь на них.")
 
 
 def _schema_lines(manifest: Optional[dict], ctx: Optional[insights.TableCtx], conn, table_name: str) -> str:
@@ -1364,6 +1577,7 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
     name_map: dict = {}
     date_expr = None
     no_relation = False
+    value_ctxs: list[Optional[insights.TableCtx]] = []
 
     if is_group:
         relationships = []
@@ -1378,7 +1592,8 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
             m = load_manifest(db_conn, gd.get("id")) if gd.get("id") else None
             if m:
                 group_manifests[gd["id"]] = m
-            blocks.append((gd["name"], _schema_lines(m, _values_ctx(db_conn, gd, ctx), db_conn, gd["table_name"])))
+            value_ctxs.append(_values_ctx(db_conn, gd, ctx))
+            blocks.append((gd["name"], _schema_lines(m, value_ctxs[-1], db_conn, gd["table_name"])))
         names = {gd["name"] for gd in group_datasets}
         joins = [f'{r["from_table"]}.{r["from_col"]} = {r["to_table"]}.{r["to_col"]}' for r in relationships
                  if r.get("from_table") in names and r.get("to_table") in names]
@@ -1407,13 +1622,22 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
         # «выручка = SUM(розничная стоимость)» ввела бы модель в заблуждение
         own_ctx = ctx if ctx and ctx.table == table_name else None
         date_expr = own_ctx.date_expr if own_ctx else None
-        schema_str = _schema_lines(manifest, own_ctx or _values_ctx(db_conn, one, None, table_name), db_conn, table_name)
+        value_ctxs.append(own_ctx or _values_ctx(db_conn, one, None, table_name))
+        schema_str = _schema_lines(manifest, value_ctxs[0], db_conn, table_name)
         col_names = [c["name"] for c in manifest["columns"]] if manifest and manifest.get("columns") else []
         roles = own_ctx.roles if own_ctx else {}
         sys_prompt = get_system_prompt(table_name, schema_str, col_names, date_expr=date_expr,
                                        definitions=build_definitions(roles) if roles else None)
         ref = select_examples(question, build_examples(table_name, roles, date_expr)) if roles else []
         examples = few_shot_history + [{"question": q, "sql": s} for q, s in ref]
+
+    # Чего вопрос просит, а в таблицах нет («менеджер», «только завершённые заказы»): модель 7B выдумывала
+    # колонку («t2.канал AS менеджер») и после неудачных исправлений пользователь видел общую ошибку.
+    # Правило — в системном промпте: его получают и генерация, и все исправления
+    absent = _absent_concepts(question, value_ctxs)
+    if absent:
+        sys_prompt += absent_rule(absent)
+        prep.extra["absent"] = absent
 
     await status("Формирую SQL-запрос...")
     sql = await ollama_client.generate_sql(_trim_history(contextual_question), sys_prompt, table_name, schema_str, examples,
@@ -1436,7 +1660,9 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
     sql = post(sql)
     await status("Выполняю запрос к базе данных...")
     last_error = None
-    known_cols = _known_columns(db_conn, group_datasets, table_name if not is_group else None)
+    table_cols = {gd["name"]: _known_columns(db_conn, [gd], None) for gd in group_datasets} if is_group \
+        else {table_name: _known_columns(db_conn, [], table_name)}
+    known_cols = [c for cols in table_cols.values() for c in cols]
     for attempt in range(SQL_FIX_ATTEMPTS + 1):
         ok, err = full_validate(sql)
         if ok and is_group and no_relation and re.search(r"\bJOIN\b", sql, re.IGNORECASE):
@@ -1481,28 +1707,64 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
         if attempt == SQL_FIX_ATTEMPTS:
             break
         logger.info(f"SQL attempt {attempt + 1} failed: {err[:200]}")
+        complaint = err
+        missing_col = unknown_column(sql, err, known_cols)
+        if missing_col:
+            # Имя из ошибки DuckDB модель заменяла другим выдуманным («город» → «канал AS менеджер»):
+            # даём настоящие колонки и запрет подменять одно другим
+            complaint = f"{err}\n\n{unknown_column_complaint(missing_col.split('.')[-1], table_cols)}"
         try:
-            fixed = await ollama_client.fix_sql(_trim_history(contextual_question), sql, err, sys_prompt, is_group)
+            fixed = await ollama_client.fix_sql(_trim_history(contextual_question), sql, complaint, sys_prompt, is_group)
         except Exception as e:
             logger.error(f"SQL fix request failed: {e}")
             break
         if not fixed or fixed.strip() == sql.strip():
             break
         if fixed.strip().upper().startswith("CLARIFY:"):
-            break
+            # Модель поняла, что нужной колонки нет: её объяснение полезнее общего «не получилось»
+            prep.answer = fixed.split(":", 1)[1].strip()
+            prep.data, prep.sql = [], None
+            return prep
         sql = post(fixed)
 
     if last_error is not None:
         prep.error = last_error
         ok, _ = full_validate(prep.sql or "")
         prep.answer = ("Не могу выполнить запрос из-за ограничений безопасности." if not ok
-                       else "Не получилось построить запрос к данным. Попробуйте переформулировать вопрос.")
+                       else sql_failure_answer(prep.sql or "", last_error, table_cols))
         return prep
 
     own_table = bool(ctx and ctx.table == table_name)
     repair = functools.partial(_repair_sql, contextual_question=contextual_question, sys_prompt=sys_prompt,
                                is_group=is_group, ollama_client=ollama_client, db_conn=db_conn, post=post)
-    wanted = _question_values(ctx, question) if own_table else {}
+    substituted = _named_after_absent(prep.data, absent)
+    if substituted:
+        # «канал AS менеджер» выполняется без ошибки и выглядит как ответ. Одна попытка убрать подмену
+        await status("Уточняю запрос: убираю колонку, которой нет в данных...")
+        fixed = await repair(prep.sql, substitute_complaint(substituted, absent),
+                             lambda _, rows: not _named_after_absent(rows, absent))
+        if fixed:
+            prep.sql, prep.data = fixed
+            substituted = []
+    known_values: dict[str, list] = {}
+    if own_table:
+        known_values = ctx.values
+    elif is_group and all(value_ctxs):
+        # Несколько таблиц: значения из вопроса («в Алматы» — часть названия торговой точки) ищем по всем
+        for vc in value_ctxs:
+            for col, vals in vc.values.items():
+                known_values.setdefault(col, vals)
+    values_question = question
+    if not own_table and is_group:
+        # Название листа — не значение: «сколько возвратов» находило «Возврат денег» в колонке «решение»,
+        # и модель фильтровала одно решение вместо разбивки по причинам
+        from app.domain.ai.column_roles import column_stems
+        for gd in group_datasets:
+            for st in column_stems(str(gd.get("name", ""))):
+                values_question = re.sub(r"(?<![a-zа-яё])" + re.escape(st) + r"[a-zа-яё]*", " ", values_question,
+                                         flags=re.IGNORECASE)
+    wanted = _question_values(insights.TableCtx(table="", roles={}, columns=[], col_types={}, values=known_values),
+                              values_question)
     ignored = sql_shape.ignored_values(prep.sql or "", wanted)
     if ignored:
         # «Между Астаной и Алматы», а в SQL города нет: строки по всем городам. Одна попытка исправить
@@ -1521,6 +1783,21 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
         if split:
             prep.sql, prep.data = split
             merged = []
+    elif prep.intent == "comparison" and wanted and not ignored:
+        # Сравниваемое — не значения, а их группы («Алматы» — семь торговых точек), и условие — LIKE:
+        # merged_values такого не читает. Сверяем с вопросом: колонка групп должна быть в результате
+        from app.domain.ai.question_parser import value_groups
+
+        groups = {col: value_groups(question, known_values, col) for col in wanted}
+        names = {col: list(g) for col, g in groups.items()}
+        merged = sql_shape.pooled_groups(prep.sql or "", names)
+        if merged:
+            await status("Уточняю запрос: разделяю сравниваемые значения...")
+            split = await repair(prep.sql, pooled_complaint(merged[0][0], groups[merged[0][0]]),
+                                 lambda s, _: not sql_shape.pooled_groups(s, names))
+            if split:
+                prep.sql, prep.data = split
+                merged = []
 
     prep.note = insights.DEFINITIONS_NOTE if own_table else ""
     scope = conditions_note(prep.sql, ctx.data_start if own_table else None, ctx.data_end if own_table else None)
@@ -1537,6 +1814,8 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
                            "в строках по нужному показателю, иначе скажи, что эта часть не посчитана.")
     prep.note = " ".join(p for p in (views_note(views), scope, ignored_note(ignored) if ignored else "",
                                      unsplit_note(merged) if merged else "", missing_leaders,
+                                     absent_note(absent) if absent else "",
+                                     substitute_note(substituted) if substituted else "",
                                      grain_note(prep.data or []), prep.note) if p)
     prep.extra["views"] = bool(views and views.any)
     composed = views_answer(views, question, answer_currency(prep, db_conn), prep.data) if views else None
@@ -1570,6 +1849,13 @@ async def _sql_path(question: str, contextual_question: str, db_conn, dataset_id
     if ranking:
         prep.note = f"{ranking} {prep.note}".strip()
     return prep
+
+
+def _named_after_absent(rows: Optional[list], absent: list[str]) -> list[str]:
+    """Колонки результата, названные тем, чего в данных нет: «канал AS менеджер»."""
+    if not absent or not rows or not isinstance(rows[0], dict):
+        return []
+    return router_mod.named_after(list(rows[0]), absent)
 
 
 async def _repair_sql(sql: str, complaint: str, accept: Callable[[str, list], bool], contextual_question: str,
@@ -1652,7 +1938,27 @@ async def _prepare(question: str, contextual_question: str, db_conn, dataset_id:
         if ctx is not None:
             # Вопрос про продажи: если готового расчёта не найдётся, SQL — по главной таблице и её
             # справочникам (товары, магазины): «выручка по категориям», когда категория — в справочнике
-            sql_tables = with_related(group, [g for g in group if g.get("id") == calc_id])
+            sql_tables = _useful_related(db_conn, ctx, question,
+                                         with_related(group, [g for g in group if g.get("id") == calc_id]))
+
+    if len(group) > 1 and sql_tables:
+        # Вопрос просит и то, чего в листах нет («…и какой менеджер дал наибольшую прибыль»): отвечаем на
+        # остальную часть и говорим, чего нет. С целым вопросом модель выдумывала колонку или отказывалась
+        absent = _absent_concepts(question, [_values_ctx(db_conn, t, ctx) for t in sql_tables])
+        part = answerable_part(question, absent) if absent else None
+        if part:
+            logger.info(f"Absent in data: {absent} — answering the rest: {part}")
+            rest = contextual_question[: len(contextual_question) - len(question)] + part \
+                if contextual_question.endswith(question) else part
+            prep = await _prepare(part, rest, db_conn, dataset_id, status, history_rows, ollama_client, few_shot_history)
+            prep.extra["absent"] = absent + [c for c in prep.extra.get("absent", []) if c not in absent]
+            if prep.data:
+                prep.note = f"{prep.note} {absent_note(absent)}".strip()
+                # Рассказчику — та часть вопроса, на которую есть данные
+                prep.summary_question = prep.summary_question or part
+            elif prep.answer:
+                prep.answer = f"{absent_lead(absent, answered=False)}\n\n{prep.answer}"
+            return prep
 
     await status("Определяю тип запроса...")
     plan = None
@@ -1798,7 +2104,7 @@ def finalize_answer(raw: str, prep: Prepared, db_conn) -> str:
     rows = prep.data if isinstance(prep.data, list) else []
     answer = clean_answer(raw)
     answer = fix_magnitudes(answer, rows, _note_numbers(prep.note) + _note_humanized(prep.note))
-    return normalize_currency(answer, _source_text(prep), get_local_currency(db_conn))
+    return _with_absent(normalize_currency(answer, _source_text(prep), get_local_currency(db_conn)), prep)
 
 
 # Не годы из дат («01.01.2025–15.11.2026»): иначе 2025 считался «известной суммой» и «2,02 млн» → «2 025»
