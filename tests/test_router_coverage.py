@@ -25,6 +25,8 @@ C1_ROLES = {"date": "дата", "revenue": "сумма_со_скидкой_kzt",
 C1_VALUES = {"город": ["Алматы", "Астана"], "тип_оплаты": ["Карта", "Наличные", "Kaspi QR"],
              "направление": ["Розница", "Опт"], "группа_товаров": ["Обувь", "Сумки", "Аксессуары"]}
 C1_START, C1_END = date(2026, 7, 1), date(2026, 7, 31)
+# Точки, в названиях которых есть город: «Алматы» — и город, и часть названия точки
+STORE_VALUES = {**C1_VALUES, "торговая_точка": ["Склад Алматы", "ТРЦ Мега Алматы", "Склад Астана", "Онлайн-магазин"]}
 
 
 def plan(q, prev=None):
@@ -256,11 +258,8 @@ class ValueInTwoColumnsTest(unittest.TestCase):
     Раньше «Выручка в Алматы» считалась как город = Алматы AND точка IN (точки со словом «Алматы»):
     продажи города через «Онлайн-магазин» или центральный склад выпадали (кейсы 44, 45, 54, 106).
     """
-    VALUES = {**C1_VALUES, "торговая_точка": ["Склад Алматы", "ТРЦ Мега Алматы", "Склад Астана",
-                                              "Онлайн-магазин"]}
-
     def plan(self, q, prev=None):
-        return route(q, C1_ROLES, self.VALUES, C1_START, C1_END, prev_question=prev)
+        return route(q, C1_ROLES, STORE_VALUES, C1_START, C1_END, prev_question=prev)
 
     def test_city_word_filters_only_city(self):
         p = self.plan("Выручка в Алматы")                                                   # 45
