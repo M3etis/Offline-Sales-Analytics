@@ -8,7 +8,7 @@
 /* Drop zone */
 .file-upload__drop {
   position: relative;
-  border: 1px dashed var(--hairline-strong);
+  border: 1px dashed var(--border-control);
   border-radius: var(--radius-lg);
   background: var(--surface-sunken);
   transition:

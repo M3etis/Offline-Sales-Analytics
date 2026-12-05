@@ -135,7 +135,7 @@
 .ui-segmented__item.is-selected {
   background: var(--surface-card);
   color: var(--text-primary);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
+  box-shadow: 0 0 0 1px var(--border-control);
 }
 
 .ui-segmented--sm .ui-segmented__item {
@@ -175,7 +175,7 @@
 .ui-chip.is-on {
   color: var(--text-primary);
   background: var(--surface-active);
-  border-color: var(--hairline-strong);
+  border-color: var(--border-control);
 }
 
 .ui-chip.is-on svg {
