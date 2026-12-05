@@ -31,6 +31,32 @@
         "--strictPort"
       ],
       "port": 5173
+    },
+    {
+      "name": "backend-8010",
+      "runtimeExecutable": "./venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--reload",
+        "--reload-dir",
+        "app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8010"
+      ],
+      "port": 8010
+    },
+    {
+      "name": "frontend-5175",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "BACKEND_PORT=8010 npm --prefix frontend run dev -- --host 127.0.0.1 --port 5175 --strictPort"
+      ],
+      "port": 5175
     }
   ]
 }
