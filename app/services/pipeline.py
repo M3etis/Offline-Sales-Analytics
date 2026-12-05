@@ -919,8 +919,8 @@ async def _prepare(question: str, contextual_question: str, db_conn, dataset_id:
                    ollama_client=None, few_shot_history: list[dict] | None = None) -> Prepared:
     status = status or _noop
     if ollama_client is None:
-        from app.services.llm import ollama_client as _client
-        ollama_client = _client
+        from app.services.llm import get_llm
+        ollama_client = get_llm(db_conn)
     question = question.strip()
 
     await status("Анализирую запрос...")

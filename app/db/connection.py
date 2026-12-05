@@ -131,6 +131,17 @@ CREATE TABLE IF NOT EXISTS column_dictionary (
 )
 """
 
+#: Облачные провайдеры: ключ, адрес и модель. Отдельно от system_settings — тот отдаётся любому пользователю
+CLOUD_PROVIDERS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cloud_providers (
+    provider_id VARCHAR PRIMARY KEY,
+    api_key VARCHAR,
+    base_url VARCHAR,
+    model VARCHAR,
+    updated_at VARCHAR
+)
+"""
+
 
 class DatabaseManager:
     """Manages DuckDB connection lifecycle."""
@@ -173,6 +184,7 @@ class DatabaseManager:
         conn.execute(SCHEMA_CACHE_SCHEMA)
         conn.execute(DATASET_MANIFEST_SCHEMA)
         conn.execute(COLUMN_DICTIONARY_SCHEMA)
+        conn.execute(CLOUD_PROVIDERS_SCHEMA)
 
         # Ensure dataset_manifest table exists (migration for older databases)
         try:

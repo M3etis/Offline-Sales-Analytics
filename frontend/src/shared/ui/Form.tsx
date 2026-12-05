@@ -143,11 +143,28 @@ export function ToggleChip({ pressed, onChange, icon, children, title }: ToggleC
   );
 }
 
-export function Checkbox({ label, checked, onChange, disabled, description }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; description?: ReactNode }) {
+interface CheckboxProps {
+  label: ReactNode;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  description?: ReactNode;
+  /** switch — тумблер для настроек, которые применяются сразу (role="switch") */
+  variant?: 'checkbox' | 'switch';
+}
+
+export function Checkbox({ label, checked, onChange, disabled, description, variant = 'checkbox' }: CheckboxProps) {
   const id = useId();
   return (
-    <label className={`ui-checkbox ${disabled ? 'is-disabled' : ''}`} htmlFor={id}>
-      <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`ui-checkbox ui-checkbox--${variant} ${disabled ? 'is-disabled' : ''}`} htmlFor={id}>
+      <input
+        id={id}
+        type="checkbox"
+        role={variant === 'switch' ? 'switch' : undefined}
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
       <span className="ui-checkbox__text">
         <span>{label}</span>
         {description && <span className="ui-checkbox__description">{description}</span>}

@@ -212,3 +212,34 @@
   font-size: var(--text-12);
   color: var(--text-muted);
 }
+
+/* Тумблер: тот же чекбокс, другой вид */
+.ui-checkbox--switch {
+  align-items: center;
+}
+
+.ui-checkbox--switch input[type="checkbox"] {
+  width: 32px;
+  height: 18px;
+  margin-top: 0;
+  place-content: center start;
+  padding: 0 2px;
+  border-radius: 999px;
+}
+
+.ui-checkbox--switch input[type="checkbox"]::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  clip-path: none;
+  transform: none;
+  background: var(--text-muted);
+  transition:
+    transform var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.ui-checkbox--switch input[type="checkbox"]:checked::before {
+  transform: translateX(14px);
+  background: var(--on-accent);
+}

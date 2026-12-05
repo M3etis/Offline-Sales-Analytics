@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import toast from "react-hot-toast";
+import CloudModels from "../components/CloudModels";
 import ModelManager from "../components/ModelManager";
 import { settingsApi } from "../shared/api/settings.api";
 import type { InstructionItem } from "../shared/api/settings.api";
@@ -188,6 +189,7 @@ export default function SettingsPage() {
 
       {/* Сама сохраняет выбор: скачивание и переключение модели не ждут кнопки «Сохранить» */}
       <ModelManager />
+      <CloudModels />
 
       {loadError ? (
         <Panel title="Правила для модели" actions={restoreButton}>
